@@ -1,0 +1,760 @@
+#!/usr/bin/env python3
+"""copperkey: API keys in the macOS Keychain, handed to one command at a time.
+
+Usage: copperkey <command> [options]
+
+  add [NAME] [--paste] [--service S] [--note N] [--protect] [--force]
+        Store a key. Offers a key-like clipboard value, then asks for the rest.
+  ls [WORD...] [--json]
+        List keys. Never reads values.
+  run [VAR=]NAME... -- CMD [ARG...]
+        Run CMD with these keys in its environment. With no names, reads the
+        nearest .copperkey file. Key values in CMD's output are masked whenever
+        that output is not a terminal (for example, when an agent captures it).
+  get NAME
+        Print a value, for $(copperkey get NAME).
+  edit NAME [--service S] [--note N] [--protect | --unprotect]
+        Change a key's details. --protect makes every read ask for Touch ID.
+  mv OLD NEW
+  rm NAME [--yes]
+  scan [DIR] [--import]
+        Find plaintext keys in .env files, and files that use stored names.
+
+Examples:
+  copperkey add                                 # after copying a key
+  copperkey run OPENAI_API_KEY -- python app.py
+  copperkey run DEEPSEEK_API_KEY=WORK_DEEPSEEK_API_KEY -- npm run dev
+
+Keys are generic passwords in the login keychain, service "apikey/NAME".
+Environment: COPPERKEY_KEYCHAIN (keychain file), COPPERKEY_HOME (state dir),
+COPPERKEY_AUTH (Touch ID helper path).
+"""
+import difflib
+import getpass
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import unicodedata
+from datetime import datetime, timezone
+
+VERSION = "0.1.0"
+PREFIX = "apikey/"
+NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+MANIFEST = ".copperkey"
+STATE_DIR = os.environ.get("COPPERKEY_HOME") or os.path.expanduser("~/Library/Application Support/Copperkey")
+LAST_USED = os.path.join(STATE_DIR, "last-used.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+AUTH = os.environ.get("COPPERKEY_AUTH") or next(
+    (p for p in (os.path.join(HERE, "build", "copperkey-auth"), os.path.join(HERE, "copperkey-auth"),
+                 os.path.join(HERE, "..", "libexec", "copperkey-auth")) if os.path.exists(p)),
+    os.path.join(HERE, "build", "copperkey-auth"))
+
+# Public key prefixes: used to guess the service and as the visible part of a hint.
+PREFIXES = [
+    ("sk-ant-api03-", "anthropic"), ("sk-ant-", "anthropic"), ("sk-or-v1-", "openrouter"), ("sk-proj-", "openai"),
+    ("sk-svcacct-", "openai"), ("tvly-", "tavily"), ("github_pat_", "github"), ("ghp_", "github"),
+    ("gsk_", "groq"), ("xai-", "xai"), ("pypi-", "pypi"), ("hf_", "huggingface"), ("AIza", "google"),
+    ("sk-", None),
+]
+GENERIC = {"API", "KEY", "KEYS", "TOKEN", "SECRET", "PASSWORD", "PASS", "COOKIE", "ACCESS", "APP", "USER",
+           "ID", "AUTH", "TESTNET", "TEST", "PROD", "DEV", "PRIVATE", "PUBLIC"}
+SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.I)
+PLACEHOLDER_RE = re.compile(r"your|xxx|changeme|example|placeholder|<|\.\.\.", re.I)
+SCAN_SKIP = {".git", "node_modules", ".venv", "venv", "dist", "build", ".next", "__pycache__", "target",
+             "vendor", ".cache", "Library"}
+SCAN_SUFFIXES = (".json", ".toml", ".yaml", ".yml", ".sh", ".py", ".js", ".mjs", ".ts", ".md", ".ini", ".cfg",
+                 "Makefile")
+SCAN_DEPTH = 4
+
+
+def die(msg, code=1):
+    print(f"copperkey: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def tty():
+    return sys.stdin.isatty()
+
+
+def ask(label, default=""):
+    try:
+        answer = input(f"{label} [{default}]: " if default else f"{label}: ").strip()
+    except EOFError:
+        die("cancelled")
+    return "" if answer == "-" else answer or default
+
+
+def confirm(question, default_yes):
+    try:
+        answer = input(question + (" [Y/n] " if default_yes else " [y/N] ")).strip().lower()
+    except EOFError:
+        die("cancelled")
+    return default_yes if not answer else answer in ("y", "yes")
+
+
+def parse(args, valued=(), flags=()):
+    pos, opts, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        key, eq, val = a.partition("=")
+        if a in valued:
+            if i + 1 >= len(args):
+                die(f"{a} needs a value", 2)
+            opts[a[2:]] = args[i + 1]
+            i += 1
+        elif eq and key in valued:
+            opts[key[2:]] = val
+        elif a in flags:
+            opts[a[2:]] = True
+        elif a.startswith("--"):
+            die(f"unknown option {a}. See copperkey --help", 2)
+        else:
+            pos.append(a)
+        i += 1
+    return pos, opts
+
+
+# ---------- keychain ----------
+
+class Keychain:
+    """The only code that talks to /usr/bin/security and the Touch ID helper."""
+
+    # security -i reads at most 4096 bytes per line and runs whatever is left after the cut,
+    # which truncates the value and drops a trailing keychain argument. Measure first.
+    LINE_MAX = 4096
+
+    def __init__(self):
+        self.file = os.environ.get("COPPERKEY_KEYCHAIN")
+        self.account = os.environ.get("USER", "")
+
+    def _security(self, *args, check=True):
+        r = subprocess.run(["security", *args] + ([self.file] if self.file else []), capture_output=True, text=True)
+        if check and r.returncode != 0:
+            die(r.stderr.strip() or f"security {args[0]} failed")
+        return r
+
+    def _batch(self, *lines):
+        """Feed commands to `security -i` so values never appear in process arguments."""
+        for line in lines:
+            # security -i may echo the whole command on error, so its output is never shown.
+            r = subprocess.run(["security", "-i"], input=line, capture_output=True, text=True)
+            if r.returncode != 0 or r.stderr.strip():
+                return False
+        return True
+
+    def _line(self, parts):
+        line = " ".join('"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                        for p in parts + ([self.file] if self.file else [])) + "\n"
+        return line, len(line.encode())
+
+    def list(self):
+        """{name: key} for every apikey/ item, read from attributes only."""
+        items, cur = [], None
+        for line in self._security("dump-keychain").stdout.splitlines():
+            if line.startswith("keychain:"):
+                cur = {}
+                items.append(cur)
+                continue
+            m = re.match(r'\s+"(\w{4})"<\w+>=(.*)$', line)
+            if m and cur is not None:
+                cur[m.group(1)] = _attr(m.group(2).strip())
+        keys = {}
+        for it in items:
+            # 4-letter codes: svce service, acct account, gena generic (our JSON), icmt comment, cdat/mdat dates.
+            if it.get("svce", "").startswith(PREFIX) and it.get("acct") == self.account:
+                name = it["svce"][len(PREFIX):]
+                keys[name] = Key(name, it)
+        return keys
+
+    def read(self, keys, reason="read keys"):
+        """{name: value}. Protected keys go through the helper: one Touch ID prompt for all of them."""
+        values, locked = {}, [k for k in keys if k.protected]
+        for k in keys:
+            if not k.protected:
+                r = self._security("find-generic-password", "-a", self.account, "-s", PREFIX + k.name, "-w",
+                                   check=False)
+                if r.returncode != 0:
+                    die(f"cannot read {k.name}")
+                values[k.name] = r.stdout.rstrip("\n")
+        if locked:
+            if not os.access(AUTH, os.X_OK):
+                die(f"{locked[0].name} is protected but the Touch ID helper is missing ({AUTH}). Run make")
+            r = subprocess.run([AUTH, reason, self.account, self.file or "-"] + [PREFIX + k.name for k in locked],
+                               capture_output=True)
+            if r.returncode != 0:
+                die(r.stderr.decode(errors="replace").strip() or "Touch ID was not approved")
+            for k, v in zip(locked, r.stdout.decode().split("\0")):
+                values[k.name] = v
+        return values
+
+    def write(self, name, value=None, meta=None, note=None, trust_helper=False):
+        """Create or update an item. value=None keeps the stored value.
+
+        trust_helper only works when creating: changing the access list of an existing item makes the
+        keychain prompt, so callers delete and recreate to switch protection."""
+        base = ["add-generic-password", "-U", "-a", self.account, "-s", PREFIX + name]
+        lines = []
+        if value is not None:
+            if "\n" in value or "\r" in value or "\0" in value:
+                die(f"{name}: values cannot contain line breaks")
+            parts = base + (["-T", AUTH] if trust_helper else []) + ["-w", value]
+            line, size = self._line(parts)
+            if size > self.LINE_MAX:
+                room = len(value.encode()) - (size - self.LINE_MAX)
+                die(f"{name}: value too long ({len(value.encode())} bytes, at most {room}). Nothing was saved")
+            lines.append(line)
+        if meta is not None:
+            line, size = self._line(base + ["-l", name, "-D", "API key", "-j", (note or "").replace("\n", " "),
+                                            "-G", json.dumps(meta, ensure_ascii=False, separators=(",", ":"))])
+            if size > self.LINE_MAX:
+                die(f"{name}: note too long. Nothing was saved")
+            lines.append(line)
+        if not self._batch(*lines):
+            die(f"could not save {name}. Is the keychain unlocked?")
+
+    def delete(self, name):
+        self._security("delete-generic-password", "-a", self.account, "-s", PREFIX + name)
+
+
+def _attr(raw):
+    m = re.match(r"0x([0-9A-Fa-f]+)", raw)
+    if m:
+        return bytes.fromhex(m.group(1)).decode("utf-8", "replace").rstrip("\x00")
+    m = re.match(r'"(.*)"$', raw)
+    return m.group(1) if m else ""
+
+
+def _date(raw):
+    d = raw[:8]
+    return f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 and d.isdigit() else ""
+
+
+class Key:
+    def __init__(self, name, attrs):
+        try:
+            meta = json.loads(attrs.get("gena") or "{}")
+        except ValueError:
+            meta = {}
+        self.name = name
+        self.meta = meta if isinstance(meta, dict) else {}  # unknown fields are kept on rewrite
+        self.note = attrs.get("icmt", "")
+        self.service = self.meta.get("service", "")
+        self.hint = self.meta.get("hint", "")
+        self.protected = bool(self.meta.get("protected"))
+        self.created = self.meta.get("created") or _date(attrs.get("cdat", ""))
+
+    def save(self, kc, value=None, create=False, **changes):
+        """Write this key's details (and value, if given). create=True for a new or recreated item."""
+        for field in ("service", "note", "hint", "protected"):
+            if field in changes:
+                setattr(self, field, changes[field])
+        if value is not None:
+            self.hint = hint(value)
+        self.meta.update(service=self.service, hint=self.hint, protected=self.protected, created=self.created)
+        kc.write(self.name, value, self.meta, self.note, trust_helper=create and self.protected)
+
+    def json(self, last_used):
+        return {"name": self.name, "service": self.service, "hint": self.hint, "protected": self.protected,
+                "created": self.created, "last_used": last_used.get(self.name, ""), "note": self.note}
+
+
+def lookup(name, keys):
+    check_name(name)
+    if name not in keys:
+        close = difflib.get_close_matches(name, list(keys), n=1, cutoff=0.6)
+        die(f"no key named {name}." + (f" Did you mean {close[0]}?" if close else " See copperkey ls"))
+    return keys[name]
+
+
+def check_name(name, what="name"):
+    if NAME_RE.match(name):
+        return
+    fixed = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+    die(f"{what} must look like an environment variable (A-Z, 0-9, _): {name}."
+        + (f" Did you mean {fixed}?" if NAME_RE.match(fixed) else ""), 2)
+
+
+def hint(value):
+    # Like Anthropic's console: the public prefix and the last few characters, enough to match a dashboard row.
+    if len(value) < 16:
+        return "…" + value[-2:]
+    prefix = next((p for p, _ in PREFIXES if value.startswith(p)), value[:3])
+    return f"{prefix}…{value[-4:]}"
+
+
+def guess_service(name="", value=""):
+    for p, service in PREFIXES:
+        if service and value.startswith(p):
+            return service
+    # Names follow [PROJECT_]SERVICE_API_KEY, so the last non-generic part is the service.
+    parts = [t for t in name.split("_") if t and t not in GENERIC]
+    return parts[-1].lower() if parts else ""
+
+
+# ---------- clipboard and usage ----------
+
+def clipboard():
+    try:
+        r = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def looks_like_key(s):
+    return bool(16 <= len(s) <= 4096 and not re.search(r"\s", s) and "://" not in s
+                and re.search(r"[A-Za-z]", s) and re.search(r"\d", s))
+
+
+def clear_clipboard(value):
+    if clipboard() == value:
+        subprocess.run(["pbcopy"], input="", text=True)
+        return True
+    return False
+
+
+def load_used():
+    try:
+        with open(LAST_USED) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_used(update):
+    # Usage times are a convenience: failing to record one must not stop the command.
+    try:
+        data = load_used()
+        update(data)
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = f"{LAST_USED}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=1, sort_keys=True)
+        os.replace(tmp, LAST_USED)
+    except OSError:
+        pass
+
+
+def mark_used(names):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save_used(lambda d: d.update({n: now for n in names}))
+
+
+def ago(iso):
+    if not iso:
+        return "never"
+    try:
+        then = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    s = (datetime.now(timezone.utc) - then).total_seconds()
+    for limit, unit, size in ((3600, "m", 60), (86400, "h", 3600), (30 * 86400, "d", 86400)):
+        if s < limit:
+            return "just now" if s < 60 else f"{int(s // size)}{unit} ago"
+    return then.astimezone().strftime("%Y-%m-%d")
+
+
+def width(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def table(rows):
+    widths = [max(width(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c + " " * (w - width(c)) for c, w in zip(r, widths)).rstrip())
+
+
+# ---------- commands ----------
+
+def cmd_ls(args):
+    words, o = parse(args, flags=("--json",))
+    kc_keys = Keychain().list()
+    used = load_used()
+    keys = sorted(kc_keys.values(), key=lambda k: k.name)
+    for w in words:
+        keys = [k for k in keys if w.lower() in f"{k.name} {k.service} {k.note}".lower()]
+    if o.get("json"):
+        print(json.dumps([k.json(used) for k in keys], ensure_ascii=False, indent=2))
+    elif not kc_keys:
+        print("No keys yet. Copy one and run: copperkey add")
+    elif not keys:
+        print(f"No keys match {' '.join(words)}")
+    else:
+        table([["NAME", "SERVICE", "KEY", "LAST USED", "CREATED", "NOTE"]] + [
+            [k.name, k.service or "-", (k.hint or "-") + (" (Touch ID)" if k.protected else ""),
+             ago(used.get(k.name, "")), k.created, k.note] for k in keys])
+
+
+def cmd_add(args):
+    pos, o = parse(args, valued=("--service", "--note"), flags=("--paste", "--force", "--protect"))
+    interactive = tty()
+    name = pos[0] if pos else ""
+    if len(pos) > 1:
+        die("usage: copperkey add [NAME] [--paste] [--service S] [--note N] [--protect] [--force]", 2)
+    value, from_clipboard = "", False
+    if o.get("paste"):
+        value = clipboard()
+        if not value or "\n" in value:
+            die("the clipboard has no single-line text. Copy the key first")
+        from_clipboard = True
+    elif interactive:
+        clip = clipboard()
+        if looks_like_key(clip) and confirm(f"Use the key on the clipboard ({hint(clip)})?", True):
+            value, from_clipboard = clip, True
+
+    if not name:
+        if not interactive:
+            die("usage: copperkey add NAME ...", 2)
+        service = guess_service(value=value)
+        name = ask("Name", f"{service.upper()}_API_KEY" if service else "")
+    if not NAME_RE.match(name):
+        fixed = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+        if interactive and NAME_RE.match(fixed) and confirm(f"Use {fixed}?", True):
+            name = fixed
+        else:
+            check_name(name)
+
+    kc = Keychain()
+    old = kc.list().get(name)
+    if old:
+        if interactive:
+            if not confirm(f"{name} exists ({old.hint or 'no hint'}). Replace its value?", False):
+                die("nothing changed")
+        elif not o.get("force"):
+            die(f"{name} exists. Add --force to replace its value")
+    if not value:
+        value = getpass.getpass("Value (hidden): ").strip() if interactive else sys.stdin.readline().strip()
+    if not value:
+        die("no value given. Nothing was saved")
+
+    service = o.get("service")
+    if service is None:
+        default = (old.service if old else "") or guess_service(name, value)
+        service = ask("Service", default) if interactive else default
+    note = o.get("note")
+    if note is None:
+        default = old.note if old else ""
+        note = ask("Note (optional)", default) if interactive else default
+
+    if old and o.get("protect") and not old.protected:
+        kc.delete(name)  # protection is set when an item is created
+        old.save(kc, value, create=True, service=service, note=note, protected=True)
+    elif old:
+        old.save(kc, value, service=service, note=note)
+    else:
+        key = Key(name, {})
+        key.created = datetime.now().strftime("%Y-%m-%d")
+        key.save(kc, value, create=True, service=service, note=note, protected=bool(o.get("protect")))
+    tail = ", clipboard cleared" if from_clipboard and clear_clipboard(value) else ""
+    print(f"Saved {name}  {hint(value)}{tail}")
+
+
+def cmd_edit(args):
+    pos, o = parse(args, valued=("--service", "--note"), flags=("--protect", "--unprotect"))
+    if len(pos) != 1 or (o.get("protect") and o.get("unprotect")):
+        die("usage: copperkey edit NAME [--service S] [--note N] [--protect | --unprotect]", 2)
+    kc = Keychain()
+    key = lookup(pos[0], kc.list())
+    if not o:
+        if not tty():
+            die("say what to change: --service, --note, --protect or --unprotect", 2)
+        print("Enter keeps a value, - clears it")
+        o = {"service": ask("Service", key.service), "note": ask("Note", key.note)}
+    changes = {f: o[f] for f in ("service", "note") if f in o}
+    want = True if o.get("protect") else False if o.get("unprotect") else key.protected
+    if want != key.protected:
+        # The keychain asks before changing an item's access list, so the item is recreated instead.
+        value = kc.read([key], f"Change protection of {key.name}")[key.name]
+        kc.delete(key.name)
+        key.save(kc, value, create=True, protected=want, **changes)
+    elif changes:
+        key.save(kc, **changes)
+    else:
+        print("Nothing changed")
+        return
+    print(f"Updated {key.name}" + (" (Touch ID required to read)" if key.protected else ""))
+
+
+def cmd_mv(args):
+    if len(args) != 2:
+        die("usage: copperkey mv OLD NEW", 2)
+    old, new = args
+    check_name(new, "new name")
+    kc = Keychain()
+    keys = kc.list()
+    key = lookup(old, keys)
+    if new in keys:
+        die(f"{new} already exists")
+    value = kc.read([key], f"Rename {old} to {new}")[old]
+    key.name = new
+    key.save(kc, value, create=True)
+    kc.delete(old)
+
+    def rename(d):
+        if old in d:
+            d[new] = d.pop(old)
+    save_used(rename)
+    print(f"Renamed {old} to {new}. Files still using the old name: copperkey scan")
+
+
+def cmd_rm(args):
+    pos, o = parse(args, flags=("--yes",))
+    if len(pos) != 1:
+        die("usage: copperkey rm NAME [--yes]", 2)
+    kc = Keychain()
+    key = lookup(pos[0], kc.list())
+    if not o.get("yes"):
+        if not tty():
+            die("deleting cannot be undone. Add --yes to confirm", 2)
+        try:
+            typed = input(f"Delete {key.name} ({key.hint or 'no hint'})? This cannot be undone. Type the name: ")
+        except EOFError:
+            typed = ""
+        if typed.strip() != key.name:
+            die("nothing deleted")
+    kc.delete(key.name)
+    save_used(lambda d: d.pop(key.name, None))
+    print(f"Deleted {key.name}")
+
+
+def cmd_get(args):
+    if len(args) != 1:
+        die("usage: copperkey get NAME", 2)
+    kc = Keychain()
+    key = lookup(args[0], kc.list())
+    value = kc.read([key], f"Print {key.name}")[key.name]
+    mark_used([key.name])
+    print(value)
+
+
+def find_manifest():
+    d = os.getcwd()
+    while True:
+        path = os.path.join(d, MANIFEST)
+        if os.path.isfile(path):
+            return path
+        if os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+
+
+def read_manifest(path):
+    specs = []
+    for line in open(path):
+        line = line.split("#", 1)[0].strip()
+        if line:
+            specs.append(line)
+    return specs
+
+
+def cmd_run(args):
+    if "--" not in args:
+        die("usage: copperkey run [VAR=]NAME... -- CMD [ARG...]", 2)
+    i = args.index("--")
+    specs, command = args[:i], args[i + 1:]
+    no_mask = "--no-mask" in specs
+    specs = [s for s in specs if s != "--no-mask"]
+    if not command:
+        die("usage: copperkey run [VAR=]NAME... -- CMD [ARG...]", 2)
+    if not specs:
+        path = find_manifest()
+        if not path:
+            die(f"no names given and no {MANIFEST} file here or above", 2)
+        specs = read_manifest(path)
+    kc = Keychain()
+    keys = kc.list()
+    pairs = []
+    for spec in specs:
+        var, _, name = spec.partition("=")
+        name = name or var
+        check_name(var, "variable")
+        pairs.append((var, lookup(name, keys)))
+    values = kc.read([k for _, k in pairs], f"Run {os.path.basename(command[0])} with "
+                     + ", ".join(sorted({k.name for _, k in pairs})))
+    env = dict(os.environ)
+    for var, k in pairs:
+        env[var] = values[k.name]
+    mark_used(sorted({k.name for _, k in pairs}))
+
+    masks = {} if no_mask else {values[k.name]: f"[copperkey:{k.name}]" for _, k in pairs
+                                if len(values[k.name]) >= 8}
+    mask_out = bool(masks) and not sys.stdout.isatty()
+    mask_err = bool(masks) and not sys.stderr.isatty()
+    if not (mask_out or mask_err):
+        try:
+            os.execvpe(command[0], command, env)
+        except FileNotFoundError:
+            die(f"command not found: {command[0]}", 127)
+    sys.exit(run_masked(command, env, masks, mask_out, mask_err))
+
+
+def run_masked(command, env, masks, mask_out, mask_err):
+    """Run command with stdout/stderr piped through a filter that replaces key values."""
+    try:
+        child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE if mask_out else None,
+                                 stderr=subprocess.PIPE if mask_err else None)
+    except FileNotFoundError:
+        die(f"command not found: {command[0]}", 127)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda s, _f: child.send_signal(s))
+    if sys.stdin.isatty():
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C already reaches the child through the terminal
+    else:
+        signal.signal(signal.SIGINT, lambda s, _f: child.send_signal(s))  # e.g. an MCP host stopping us
+
+    secrets = sorted(((v.encode(), m.encode()) for v, m in masks.items()), key=lambda p: -len(p[0]))
+    streams = {}
+    if mask_out:
+        streams[child.stdout.fileno()] = [sys.stdout.buffer, b""]
+    if mask_err:
+        streams[child.stderr.fileno()] = [sys.stderr.buffer, b""]
+    while streams:
+        ready, _, _ = select.select(list(streams), [], [])
+        for fd in ready:
+            out, pending = streams[fd]
+            chunk = os.read(fd, 65536)
+            pending += chunk
+            for secret, mark in secrets:
+                pending = pending.replace(secret, mark)
+            # Hold back only a tail that could be the start of a value split across reads.
+            hold = 0 if not chunk else max((n for s, _ in secrets for n in range(1, len(s))
+                                            if pending.endswith(s[:n])), default=0)
+            out.write(pending[:len(pending) - hold])
+            out.flush()
+            streams[fd][1] = pending[len(pending) - hold:]
+            if not chunk:
+                del streams[fd]
+    code = child.wait()
+    return 128 - code if code < 0 else code
+
+
+def walk(root):
+    root = os.path.abspath(root)
+    base = root.rstrip("/").count("/")
+    for dirpath, dirnames, filenames in os.walk(root):
+        if dirpath.count("/") - base >= SCAN_DEPTH:
+            dirnames[:] = []
+        dirnames[:] = [d for d in dirnames if d not in SCAN_SKIP]
+        for fn in filenames:
+            env_file = fn.startswith(".env") or fn == ".envrc" or fn == MANIFEST
+            if not (env_file or fn.endswith(SCAN_SUFFIXES)):
+                continue
+            path = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(path) <= 512_000:
+                    with open(path, "rb") as f:
+                        yield path, fn, f.read()
+            except OSError:
+                continue
+
+
+def parse_env(text):
+    pairs = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        name, value = m.group(1).upper(), m.group(2)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        pairs.append((name, value))
+    return pairs
+
+
+def plaintext_secret(name, value):
+    if not (SECRET_NAME_RE.search(name) and value) or value.startswith(("$", "op://", "/", "~", "./")):
+        return False
+    if value.isdigit() or value.lower() in ("true", "false", "none", "null"):
+        return False
+    return not PLACEHOLDER_RE.search(value)
+
+
+def short(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home) else path
+
+
+def cmd_scan(args):
+    pos, o = parse(args, flags=("--import", "--yes"))
+    root = pos[0] if pos else "."
+    if len(pos) > 1 or not os.path.isdir(root):
+        die("usage: copperkey scan [DIR] [--import]", 2)
+    kc = Keychain()
+    keys = kc.list()
+    pattern = re.compile(rb"\b(" + b"|".join(re.escape(n.encode()) for n in keys) + rb")\b") if keys else None
+    refs, plain = {n: [] for n in keys}, []
+    for path, fn, data in walk(root):
+        if pattern:
+            for n in sorted({m.decode() for m in pattern.findall(data)}):
+                refs[n].append(short(path))
+        if (fn.startswith(".env") or fn == ".envrc") and not fn.endswith((".example", ".sample", ".template")):
+            for name, value in parse_env(data.decode("utf-8", "replace")):
+                if plaintext_secret(name, value) and NAME_RE.match(name):
+                    plain.append((path, name, value))
+
+    print(f"Plaintext keys in .env files under {short(os.path.abspath(root))}:")
+    if not plain:
+        print("  none")
+    for path in sorted({p for p, _, _ in plain}):
+        names = [f"{n}{' (stored)' if n in keys else ''}" for p, n, _ in plain if p == path]
+        print(f"  {short(path)}: {', '.join(names)}")
+    print("\nStored keys and the files that use them:")
+    if keys:
+        table([[n, ", ".join(refs[n]) if refs[n] else "-"] for n in sorted(keys)])
+    else:
+        print("  no stored keys")
+
+    if not o.get("import"):
+        if plain:
+            print("\nMove them into the keychain: copperkey scan --import")
+        return
+    added = 0
+    for path, name, value in plain:
+        if name in keys:
+            continue
+        if not o.get("yes"):
+            if not tty():
+                die("add --yes to import without asking", 2)
+            if not confirm(f"Store {name} from {short(path)}?", False):
+                continue
+        key = Key(name, {})
+        key.created = datetime.now().strftime("%Y-%m-%d")
+        key.save(kc, value, create=True, service=guess_service(name, value), note=f"from {short(path)}")
+        keys[name] = key
+        added += 1
+        print(f"Stored {name}")
+    print(f"Imported {added}. The .env files are unchanged; remove the plaintext values yourself.")
+
+
+COMMANDS = {"ls": cmd_ls, "add": cmd_add, "run": cmd_run, "get": cmd_get, "edit": cmd_edit, "mv": cmd_mv,
+            "rm": cmd_rm, "scan": cmd_scan}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    if sys.argv[1] in ("-V", "--version", "version"):
+        print(f"copperkey {VERSION}")
+        return
+    fn = COMMANDS.get(sys.argv[1])
+    if not fn:
+        close = difflib.get_close_matches(sys.argv[1], list(COMMANDS), n=1)
+        die(f"unknown command {sys.argv[1]}." + (f" Did you mean copperkey {close[0]}?" if close
+                                                 else " See copperkey --help"), 2)
+    try:
+        fn(sys.argv[2:])
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

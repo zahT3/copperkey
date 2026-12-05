@@ -1,0 +1,21 @@
+name: Bug report
+description: Something Copperkey did wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Never paste a key value here. Use the hint from `copperkey ls` (`sk-…a1b2`) if you need to point at a key.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what you expected, and what you got.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `copperkey --version`, `sw_vers -productVersion` and `python3 --version`.
+    validations:
+      required: true

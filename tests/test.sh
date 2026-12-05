@@ -1,0 +1,148 @@
+#!/bin/bash
+# Runs copperkey against a throwaway keychain, a fake clipboard and a fake Touch ID helper.
+# Never touches the login keychain or the real clipboard.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+CK="$ROOT/copperkey"
+T=$(cd "$(mktemp -d)" && pwd -P)
+export COPPERKEY_KEYCHAIN="$T/test.keychain-db" COPPERKEY_HOME="$T/state" COPPERKEY_AUTH="$T/bin/fake-auth"
+security create-keychain -p test "$COPPERKEY_KEYCHAIN"
+security unlock-keychain -p test "$COPPERKEY_KEYCHAIN"
+cleanup() { security delete-keychain "$COPPERKEY_KEYCHAIN" 2>/dev/null || true; rm -rf "$T"; }
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*"; exit 1; }
+pass=0
+ok() { pass=$((pass + 1)); }
+
+mkdir "$T/bin"
+printf '#!/bin/sh\ncat "%s/clip" 2>/dev/null\n' "$T" > "$T/bin/pbpaste"
+printf '#!/bin/sh\ncat > "%s/clip"\n' "$T" > "$T/bin/pbcopy"
+printf '#!/bin/sh\necho "copperkey-auth: not approved" >&2\nexit 1\n' > "$T/bin/fake-auth"
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH"
+
+"$CK" ls | grep -q 'No keys yet' || fail "empty keychain message"; ok
+
+# add from stdin with flags; ls shows a table and never the value
+echo 'sk-or-v1-abc"def' | "$CK" add OPENROUTER_API_KEY --note "LLM routing" >/dev/null
+[ "$("$CK" get OPENROUTER_API_KEY)" = 'sk-or-v1-abc"def' ] || fail "get returns the stored value"; ok
+"$CK" ls | grep -q '^NAME  *SERVICE  *KEY  *LAST USED  *CREATED  *NOTE$' || fail "ls header"; ok
+"$CK" ls | grep -q '^OPENROUTER_API_KEY  *openrouter  *sk-or-v1-…"def  *just now  *[0-9-]\{10\}  *LLM routing$' \
+  || fail "ls row: $("$CK" ls)"; ok
+"$CK" ls --json | grep -q 'abc"def' && fail "ls --json leaks a value"; ok
+"$CK" ls --json | python3 -c 'import json,sys; k=json.load(sys.stdin)[0]; assert k["service"]=="openrouter" and not k["protected"]' \
+  || fail "ls --json fields"; ok
+
+# replacing needs --force when not interactive; details survive
+echo 'new-value' | "$CK" add OPENROUTER_API_KEY 2>/dev/null && fail "replaced without --force"; ok
+echo 'new-value' | "$CK" add OPENROUTER_API_KEY --force >/dev/null
+[ "$("$CK" get OPENROUTER_API_KEY)" = 'new-value' ] || fail "--force replaces the value"; ok
+"$CK" ls | grep -q 'openrouter .*LLM routing' || fail "replacing kept service and note"; ok
+
+# service is guessed from [PROJECT_]SERVICE_API_KEY
+echo 'ds-value-1234567890' | "$CK" add ACME_DEEPSEEK_API_KEY >/dev/null
+"$CK" ls acme | grep -q 'ACME_DEEPSEEK_API_KEY  *deepseek ' || fail "service guess from name"; ok
+
+# --paste reads the clipboard, then clears it
+printf 'tvly-dev-0123456789abcd' > "$T/clip"
+out=$("$CK" add TAVILY_API_KEY --paste)
+echo "$out" | grep -q 'Saved TAVILY_API_KEY  tvly-…abcd, clipboard cleared' || fail "--paste output: $out"; ok
+[ -s "$T/clip" ] && fail "clipboard not cleared"; ok
+"$CK" add EMPTY_KEY --paste 2>/dev/null && fail "--paste with empty clipboard"; ok
+
+# edit, mv, rm
+"$CK" edit TAVILY_API_KEY --note "search" >/dev/null
+"$CK" ls tavily | grep -q 'tavily .*search$' || fail "edit note"; ok
+[ "$("$CK" get TAVILY_API_KEY)" = 'tvly-dev-0123456789abcd' ] || fail "edit kept the value"; ok
+"$CK" mv TAVILY_API_KEY WORK_TAVILY_API_KEY >/dev/null
+[ "$("$CK" get WORK_TAVILY_API_KEY)" = 'tvly-dev-0123456789abcd' ] || fail "mv value"; ok
+"$CK" get TAVILY_API_KEY >/dev/null 2>&1 && fail "mv left the old name"; ok
+"$CK" mv WORK_TAVILY_API_KEY OPENROUTER_API_KEY 2>/dev/null && fail "mv onto an existing name"; ok
+"$CK" rm WORK_TAVILY_API_KEY 2>/dev/null && fail "rm without --yes"; ok
+"$CK" rm WORK_TAVILY_API_KEY --yes >/dev/null
+"$CK" ls | grep -q WORK_TAVILY && fail "rm --yes"; ok
+
+# run: injects, renames, suggests
+out=$("$CK" run OPENROUTER_API_KEY -- sh -c 'test "$OPENROUTER_API_KEY" = new-value && echo injected')
+[ "$out" = injected ] || fail "run injects"; ok
+out=$("$CK" run DEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY -- sh -c 'test "$DEEPSEEK_API_KEY" = ds-value-1234567890 && echo renamed')
+[ "$out" = renamed ] || fail "VAR=NAME"; ok
+err=$("$CK" run OPENROUTER_APIKEY -- true 2>&1) && fail "typo should fail"; ok
+echo "$err" | grep -q 'Did you mean OPENROUTER_API_KEY' || fail "typo suggestion: $err"; ok
+err=$("$CK" get openrouter_api_key 2>&1) && fail "lowercase should fail"; ok
+echo "$err" | grep -q 'Did you mean OPENROUTER_API_KEY' || fail "lowercase suggestion: $err"; ok
+
+# run masks values when output is captured, on both streams; exit codes pass through
+out=$("$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'echo "key=$ACME_DEEPSEEK_API_KEY"; echo "err $ACME_DEEPSEEK_API_KEY" >&2' 2>&1)
+echo "$out" | grep -q 'ds-value' && fail "value leaked through run: $out"; ok
+[ "$(echo "$out" | grep -c '\[copperkey:ACME_DEEPSEEK_API_KEY\]')" = 2 ] || fail "both streams masked: $out"; ok
+out=$("$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'printf "%s" "${ACME_DEEPSEEK_API_KEY%???????}"; sleep 0.2; printf "%s\n" "${ACME_DEEPSEEK_API_KEY#????????????}"')
+[ "$out" = '[copperkey:ACME_DEEPSEEK_API_KEY]' ] || fail "value split across writes was not masked: $out"; ok
+"$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'exit 7' && fail "exit code"; ok
+set +e; "$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'exit 7' >/dev/null; [ $? = 7 ] || fail "exit code 7"; set -e; ok
+out=$("$CK" run --no-mask ACME_DEEPSEEK_API_KEY -- sh -c 'echo "$ACME_DEEPSEEK_API_KEY"')
+[ "$out" = ds-value-1234567890 ] || fail "--no-mask"; ok
+
+# .copperkey manifest, found in a parent directory
+mkdir -p "$T/proj/sub"
+printf '# keys for proj\nOPENROUTER_API_KEY\nDEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY\n' > "$T/proj/.copperkey"
+out=$(cd "$T/proj/sub" && "$CK" run -- sh -c 'test -n "$OPENROUTER_API_KEY" && test -n "$DEEPSEEK_API_KEY" && echo both')
+[ "$out" = both ] || fail "manifest run"; ok
+(cd "$T" && "$CK" run -- true 2>/dev/null) && fail "no manifest should fail"; ok
+
+# last use: names and times only
+grep -q OPENROUTER_API_KEY "$T/state/last-used.json" || fail "last use recorded"; ok
+grep -q 'new-value\|ds-value' "$T/state/last-used.json" && fail "values in last-used.json"; ok
+
+# protection: recreated with the helper as the only trusted reader
+"$CK" edit OPENROUTER_API_KEY --protect >/dev/null
+"$CK" ls | grep -q 'OPENROUTER_API_KEY .*(Touch ID)' || fail "ls shows protection"; ok
+security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
+  || fail "access list trusts the helper"; ok
+err=$("$CK" get OPENROUTER_API_KEY 2>&1) && fail "protected get without approval"; ok
+echo "$err" | grep -q 'not approved' || fail "denied message: $err"; ok
+"$CK" edit OPENROUTER_API_KEY --note "edited while protected" >/dev/null
+security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
+  || fail "editing details kept protection"; ok
+
+# long values: up to the security -i line limit, never truncated
+long=$(python3 -c 'print(("ck_9;" * 900)[:3850])')
+printf '%s\n' "$long" | "$CK" add LONG_COOKIE >/dev/null
+[ "$("$CK" get LONG_COOKIE)" = "$long" ] || fail "3850-byte value"; ok
+too_long=$(python3 -c 'print("x1" * 2500)')
+err=$(printf '%s\n' "$too_long" | "$CK" add LONG_COOKIE --force 2>&1) && fail "over-long value accepted"; ok
+echo "$err" | grep -q 'too long' || fail "too-long message: $err"; ok
+[ "$("$CK" get LONG_COOKIE)" = "$long" ] || fail "refused write changed the value"; ok
+printf '%s\n' "$too_long" | "$CK" add TOO_LONG_PROBE_KEY >/dev/null 2>&1 && fail "over-long new key"; ok
+security find-generic-password -s apikey/TOO_LONG_PROBE_KEY >/dev/null 2>&1 && fail "wrote into the login keychain"; ok
+
+# values never reach security's argv
+mkdir "$T/shim"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv.log"\nexec /usr/bin/security "$@"\n' "$T" > "$T/shim/security"
+chmod +x "$T/shim/security"
+echo 'sk-argv-probe "q" \b $x' | PATH="$T/shim:$PATH" "$CK" add ARGV_PROBE_KEY >/dev/null
+PATH="$T/shim:$PATH" "$CK" mv ARGV_PROBE_KEY ARGV_PROBE2_KEY >/dev/null
+[ "$("$CK" get ARGV_PROBE2_KEY)" = 'sk-argv-probe "q" \b $x' ] || fail "quotes, backslashes, spaces"; ok
+grep -q 'sk-argv-probe' "$T/argv.log" && fail "value in security argv"; ok
+
+# legacy items (no metadata) still list
+security add-generic-password -a "$USER" -s apikey/LEGACY_TOKEN -j "old comment" -w legacy-value "$COPPERKEY_KEYCHAIN"
+"$CK" ls legacy | grep -q '^LEGACY_TOKEN  *-  *-  .*old comment$' || fail "legacy item: $("$CK" ls legacy)"; ok
+
+# scan: plaintext keys and references; import leaves .env alone
+mkdir -p "$T/repo"
+printf 'PORT=3000\nARK_API_KEY="ark-123"\nOPENROUTER_API_KEY=different\nX_TOKEN=$FROM_ENV\n' > "$T/repo/.env"
+printf 'ARK_API_KEY=your-key-here\n' > "$T/repo/.env.example"
+printf 'copperkey run ACME_DEEPSEEK_API_KEY -- node app.js\n' > "$T/repo/run.sh"
+out=$("$CK" scan "$T/repo")
+echo "$out" | grep -q '\.env: ARK_API_KEY, OPENROUTER_API_KEY (stored)' || fail "scan plaintext: $out"; ok
+echo "$out" | grep -q 'ACME_DEEPSEEK_API_KEY  *.*run.sh' || fail "scan references: $out"; ok
+echo "$out" | grep -q 'ark-123\|different' && fail "scan printed a value"; ok
+"$CK" scan "$T/repo" --import --yes >/dev/null
+[ "$("$CK" get ARK_API_KEY)" = ark-123 ] || fail "scan --import"; ok
+[ "$("$CK" get OPENROUTER_API_KEY 2>/dev/null || true)" = different ] && fail "import overwrote a stored key"; ok
+grep -q 'ark-123' "$T/repo/.env" || fail "import must not edit .env"; ok
+
+echo "ok ($pass checks)"
