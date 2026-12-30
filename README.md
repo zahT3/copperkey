@@ -83,6 +83,7 @@ To keep a key from the agent entirely, put it behind a credential-injecting prox
 
 ### Limits
 
+- Values shorter than 8 characters are not masked: replacing them would garble ordinary output.
 - Masking replaces the exact value. A program that prints a key encoded (base64, URL-escaped) or cut into pieces gets past it.
 - `security -i` reads at most 4096 bytes per line, so a value can be about 4000 bytes. Longer values are refused, never truncated.
 - Protection is tied to the helper binary. Rebuilding or moving it makes macOS ask again for protected keys.

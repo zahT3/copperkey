@@ -18,11 +18,13 @@ assert os.environ["COPPERKEY_KEYCHAIN"] == temp + "/test.keychain-db"
 assert all(shutil.which(cmd) == temp + "/bin/" + cmd for cmd in ("pbpaste", "pbcopy"))
 
 
-def run(args, steps, ok=True):
+def run(args, steps, ok=True, stdout=None):
     pid, fd = pty.fork()
     if not pid:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 88, 0, 0))
         os.environ.update(TERM="xterm-256color", LC_ALL="en_US.UTF-8")
+        if stdout:
+            os.dup2(os.open(stdout, os.O_WRONLY | os.O_CREAT), 1)
         os.execv(ck, [ck, *args])
     out = b""
     ended = False
@@ -86,8 +88,12 @@ assert stored(beta) == b"fixture-clipboard-0049"
 
 run(["renew", alpha], [(b"(hidden)", b"private-synthetic-0331\r"), (b"Replace PICK_ALPHA_KEY", b"y\r")])
 assert stored(alpha) == b"private-synthetic-0331"
+clip.write_text("fixture-clipboard-0051")
+run(["renew", alpha, "--paste"], [(b"Replace PICK_ALPHA_KEY", b"y\r")], stdout=temp + "/renew.out")
+assert "Replace" not in Path(temp, "renew.out").read_text()
+assert stored(alpha) == b"fixture-clipboard-0051"
 run(["edit"], [(b"Edit details", b"pick_alp\r"), (b"Service [alpha]", b"\r"), (b"Note [keep this]", b"\r")])
-assert stored(alpha) == b"private-synthetic-0331"
+assert stored(alpha) == b"fixture-clipboard-0051"
 run(["manage", "pick_bet"], [(b"Manage keys", b"\r"), (b"Edit service and note", 2*down+b"\r"),
                             (b"Rename PICK_BETA_KEY", b"PICK_GAMMA_KEY\r")])
 assert stored("PICK_GAMMA_KEY") == b"fixture-clipboard-0049"

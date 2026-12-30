@@ -16,6 +16,8 @@ Fixed
   long, Touch ID helper missing, keychain locked). Lengths and the helper are now checked first, and the old
   value stays stored until the new item exists.
 - `get` and `run` returned non-ASCII values as hex.
+- `run` refuses one variable given two different keys, instead of silently using the last.
+- Questions appear on the terminal when stdout is redirected.
 - No more tracebacks when a command is not executable or a reader closes the pipe early (`| head`).
 
 Changed

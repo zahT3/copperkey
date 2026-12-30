@@ -2,6 +2,7 @@
 # Runs copperkey against a throwaway keychain, a fake clipboard and a fake Touch ID helper.
 # Never touches the login keychain or the real clipboard.
 set -euo pipefail
+exec </dev/null  # run from a terminal, commands would stop to ask questions
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 CK="$ROOT/copperkey"
@@ -124,6 +125,9 @@ grep -q Traceback "$T/err" && fail "traceback: $(cat "$T/err")"; ok
 ("$CK" OPENROUTER_API_KEY -- yes 2>"$T/err" || true) | head -1 >/dev/null
 [ -s "$T/err" ] && fail "closed pipe: $(cat "$T/err")"; ok
 
+err=$("$CK" run X_KEY=NOPE_ONE_KEY X_KEY=OPENROUTER_API_KEY -- true 2>&1) && fail "one variable, two keys"; ok
+echo "$err" | grep -q 'X_KEY is given two keys' || fail "two keys message: $err"; ok
+
 # .copperkey manifest, found in a parent directory
 mkdir -p "$T/proj/sub"
 printf '# keys for proj\nOPENROUTER_API_KEY\nDEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY\n' > "$T/proj/.copperkey"
@@ -201,6 +205,46 @@ echo "$err" | grep -q 'old key is unchanged' || fail "failed write message: $err
 "$CK" edit PRECIOUS_KEY --protect >/dev/null
 "$CK" ls precious | grep -q 'PRECIOUS_KEY .*(Touch ID)' || fail "protect after failures"; ok
 "$CK" ls | grep -q COPPERKEY_OLD && fail "backup left behind"; ok
+
+# the temporary copy never takes the name of a key that is already there
+echo 'precious-1234567890' | "$CK" add SECOND_KEY >/dev/null
+echo 'also-kept-1234567' | "$CK" add SECOND_KEY_COPPERKEY_OLD >/dev/null
+"$CK" edit SECOND_KEY --protect >/dev/null
+[ "$("$CK" get SECOND_KEY_COPPERKEY_OLD)" = also-kept-1234567 ] || fail "backup overwrote a key"; ok
+"$CK" ls | grep -q COPPERKEY_OLD2 && fail "second backup left behind"; ok
+
+# a lookup that fails is not a missing key: nothing is overwritten
+mkdir "$T/locked"
+cat > "$T/locked/security" <<EOF
+#!/bin/sh
+case "\$*" in find-generic-password*apikey/ACME_DEEPSEEK_API_KEY*) exit 36;; esac
+exec /usr/bin/security "\$@"
+EOF
+chmod +x "$T/locked/security"
+err=$(echo 'overwritten-12345' | PATH="$T/locked:$PATH" "$CK" add ACME_DEEPSEEK_API_KEY 2>&1) && fail "add after a failed lookup"; ok
+echo "$err" | grep -q 'cannot read ACME_DEEPSEEK_API_KEY' || fail "failed lookup message: $err"; ok
+PATH="$T/locked:$PATH" "$CK" mv UNICODE_PASSWORD ACME_DEEPSEEK_API_KEY 2>/dev/null && fail "mv after a failed lookup"; ok
+[ "$("$CK" get ACME_DEEPSEEK_API_KEY)" = ds-value-1234567890 ] || fail "failed lookup overwrote a key"; ok
+
+# value saved, details not: say so
+mkdir "$T/half"
+cat > "$T/half/security" <<EOF
+#!/bin/sh
+[ "\$1" = -i ] || exec /usr/bin/security "\$@"
+line=\$(cat)
+case "\$line" in *'"-G"'*) exit 1;; esac
+printf '%s\n' "\$line" | /usr/bin/security -i
+EOF
+chmod +x "$T/half/security"
+err=$(echo 'half-saved-1234567' | PATH="$T/half:$PATH" "$CK" renew HEX_TOKEN 2>&1) && fail "half a save reported as success"; ok
+echo "$err" | grep -q 'the new value was saved, but' || fail "half-saved message: $err"; ok
+[ "$("$CK" get HEX_TOKEN)" = half-saved-1234567 ] || fail "half-saved value"; ok
+
+# many names at once stay within a small open-file limit
+many=$(for i in $(seq 130); do echo "MANY_${i}_KEY"; done)
+# shellcheck disable=SC2086
+err=$(ulimit -n 100; "$CK" run $many -- true 2>&1) && fail "missing names should fail"; ok
+[ "$(echo "$err" | grep -c 'no key named MANY_')" = 130 ] || fail "130 names: $(echo "$err" | tail -1)"; ok
 
 # legacy items (no metadata) still list
 security add-generic-password -a "$USER" -s apikey/LEGACY_TOKEN -j "old comment" -w legacy-value "$COPPERKEY_KEYCHAIN"
