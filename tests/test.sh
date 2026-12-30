@@ -85,11 +85,27 @@ set +e; "$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'exit 7' >/dev/null; [ $? = 7 ]
 out=$("$CK" run --no-mask ACME_DEEPSEEK_API_KEY -- sh -c 'echo "$ACME_DEEPSEEK_API_KEY"')
 [ "$out" = ds-value-1234567890 ] || fail "--no-mask"; ok
 
+# "run" can be left out; every missing name is reported; a reader that stops early is not an error
+out=$("$CK" OPENROUTER_API_KEY -- sh -c 'test "$OPENROUTER_API_KEY" = new-value && echo short')
+[ "$out" = short ] || fail "NAME -- CMD"; ok
+out=$("$CK" DEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY OPENROUTER_API_KEY -- sh -c 'echo "$DEEPSEEK_API_KEY $OPENROUTER_API_KEY"')
+[ "$out" = '[copperkey:ACME_DEEPSEEK_API_KEY] [copperkey:OPENROUTER_API_KEY]' ] || fail "several keys: $out"; ok
+err=$("$CK" NOPE_ONE_KEY NOPE_TWO_KEY -- true 2>&1) && fail "missing names should fail"; ok
+[ "$(echo "$err" | grep -c 'no key named NOPE_')" = 2 ] || fail "all missing names: $err"; ok
+err=$("$CK" rnu OPENROUTER_API_KEY -- true 2>&1) && fail "unknown command"; ok
+echo "$err" | grep -q 'Did you mean copperkey run' || fail "command suggestion: $err"; ok
+set +e; "$CK" OPENROUTER_API_KEY -- "$T" >/dev/null 2>"$T/err"; [ $? = 126 ] || fail "exit code 126"; set -e; ok
+grep -q Traceback "$T/err" && fail "traceback: $(cat "$T/err")"; ok
+("$CK" OPENROUTER_API_KEY -- yes 2>"$T/err" || true) | head -1 >/dev/null
+[ -s "$T/err" ] && fail "closed pipe: $(cat "$T/err")"; ok
+
 # .copperkey manifest, found in a parent directory
 mkdir -p "$T/proj/sub"
 printf '# keys for proj\nOPENROUTER_API_KEY\nDEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY\n' > "$T/proj/.copperkey"
 out=$(cd "$T/proj/sub" && "$CK" run -- sh -c 'test -n "$OPENROUTER_API_KEY" && test -n "$DEEPSEEK_API_KEY" && echo both')
 [ "$out" = both ] || fail "manifest run"; ok
+out=$(cd "$T/proj/sub" && "$CK" -- sh -c 'test -n "$DEEPSEEK_API_KEY" && echo short')
+[ "$out" = short ] || fail "-- CMD with a manifest"; ok
 (cd "$T" && "$CK" run -- true 2>/dev/null) && fail "no manifest should fail"; ok
 
 # last use: names and times only
@@ -126,6 +142,33 @@ echo 'sk-argv-probe "q" \b $x' | PATH="$T/shim:$PATH" "$CK" add ARGV_PROBE_KEY >
 PATH="$T/shim:$PATH" "$CK" mv ARGV_PROBE_KEY ARGV_PROBE2_KEY >/dev/null
 [ "$("$CK" get ARGV_PROBE2_KEY)" = 'sk-argv-probe "q" \b $x' ] || fail "quotes, backslashes, spaces"; ok
 grep -q 'sk-argv-probe' "$T/argv.log" && fail "value in security argv"; ok
+
+# non-ASCII values come back as they went in, and so does a value that looks like their hex form
+echo 'pässwörd-123456' | "$CK" add UNICODE_PASSWORD >/dev/null
+[ "$("$CK" get UNICODE_PASSWORD)" = 'pässwörd-123456' ] || fail "non-ASCII value: $("$CK" get UNICODE_PASSWORD)"; ok
+echo '70c3a4737377c3b6' | "$CK" add HEX_TOKEN >/dev/null
+[ "$("$CK" get HEX_TOKEN)" = 70c3a4737377c3b6 ] || fail "hex-looking value"; ok
+
+# switching protection never loses the key, whatever goes wrong
+echo 'precious-1234567890' | "$CK" add PRECIOUS_KEY >/dev/null
+kept() { [ "$("$CK" get PRECIOUS_KEY)" = precious-1234567890 ] || fail "key lost: $1"; ok; }
+printf '%s\n' "$too_long" | "$CK" add PRECIOUS_KEY --protect --force >/dev/null 2>&1 && fail "over-long protected value"; kept "long value"
+"$CK" edit PRECIOUS_KEY --protect --note "$too_long" 2>/dev/null && fail "over-long protected note"; kept "long note"
+err=$(COPPERKEY_AUTH="$T/none" "$CK" edit PRECIOUS_KEY --protect 2>&1) && fail "protected without a helper"; kept "no helper"
+echo "$err" | grep -q 'helper is missing' || fail "missing helper message: $err"; ok
+mkdir "$T/flaky"  # fails the write that follows the delete, once
+cat > "$T/flaky/security" <<EOF
+#!/bin/sh
+if [ "\$1" = -i ] && [ -e "$T/flaky/deleted" ]; then rm "$T/flaky/deleted"; exit 1; fi
+if [ "\$1" = delete-generic-password ] && [ ! -e "$T/flaky/once" ]; then touch "$T/flaky/deleted" "$T/flaky/once"; fi
+exec /usr/bin/security "\$@"
+EOF
+chmod +x "$T/flaky/security"
+err=$(PATH="$T/flaky:$PATH" "$CK" edit PRECIOUS_KEY --protect 2>&1) && fail "failed write reported as success"; kept "failed write"
+echo "$err" | grep -q 'old key is unchanged' || fail "failed write message: $err"; ok
+"$CK" edit PRECIOUS_KEY --protect >/dev/null
+"$CK" ls precious | grep -q 'PRECIOUS_KEY .*(Touch ID)' || fail "protect after failures"; ok
+"$CK" ls | grep -q COPPERKEY_OLD && fail "backup left behind"; ok
 
 # legacy items (no metadata) still list
 security add-generic-password -a "$USER" -s apikey/LEGACY_TOKEN -j "old comment" -w legacy-value "$COPPERKEY_KEYCHAIN"

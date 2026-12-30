@@ -20,10 +20,6 @@ Sleep 1.2s
 Enter
 Sleep 700ms
 Enter
-Sleep 700ms
-Enter
-Sleep 700ms
-Type "LLM routing" Enter
 Sleep 2s
 
 Type "copperkey ls" Enter

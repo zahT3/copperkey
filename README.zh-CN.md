@@ -15,10 +15,10 @@
 
 ```sh
 git clone https://github.com/zahT3/copperkey && cd copperkey
-make install        # 把 copperkey 链接到 ~/.local/bin，并编译 Touch ID 辅助程序
+make install        # 把 copperkey 链接到 ~/.local/bin，并在条件允许时编译 Touch ID 辅助程序
 ```
 
-需要 macOS 和 Python 3.9 或更新版本（系统自带的 `python3` 就行）。编译 Touch ID 辅助程序需要 Xcode 命令行工具。
+需要 macOS 和 Python 3.9 或更新版本（系统自带的 `python3` 就行）。Touch ID 辅助程序只有 `--protect` 会用到，装了 Xcode 命令行工具时会自动编译。
 
 `make uninstall` 删除这个链接。key 仍留在钥匙串里，用 `copperkey rm` 或"钥匙串访问"删除。
 
@@ -28,9 +28,9 @@ Copperkey 只支持 macOS。不读值就能列出 key、给单个 key 加 Touch 
 
 | 命令 | 作用 |
 |---|---|
-| `copperkey add [NAME]` | 存一个 key。先复制它：Copperkey 会问是否使用剪贴板里的值，存好后清空剪贴板。`--paste` 做同样的事，但不提问。 |
+| `copperkey add [NAME]` | 存一个 key。先复制它：Copperkey 会问是否使用剪贴板里的值、叫什么名字，服务商自动判断，存好后清空剪贴板。`--paste` 做同样的事，但不提问。 |
 | `copperkey ls [WORD]` | 列出 key 的服务商、形如 `sk-…a1b2` 的提示和上次使用时间。不读取值。`--json` 供脚本使用。 |
-| `copperkey run NAME... -- CMD` | 运行 `CMD`，并把这些 key 放进它的环境变量。`VAR=NAME` 可以换一个变量名注入。 |
+| `copperkey run NAME... -- CMD` | 运行 `CMD`，并把这些 key 放进它的环境变量。`VAR=NAME` 可以换一个变量名注入。`run` 可以省略：`copperkey NAME -- CMD`。 |
 | `copperkey run -- CMD` | 同上，key 的名字从最近的 `.copperkey` 文件读取（每行一个名字或 `VAR=NAME`）。 |
 | `copperkey get NAME` | 打印值，用于 `$(copperkey get NAME)`。 |
 | `copperkey edit NAME` | 修改服务商或备注。`--protect` 让每次读取都要 Touch ID。 |
@@ -64,6 +64,7 @@ Copperkey 的用处是让 key 远离容易泄漏的地方：`.env` 文件、shel
 
 ### 限制
 
+- 打码只替换原样出现的值。程序把 key 编码（base64、URL 转义）或拆开后再打印，打码就不起作用。
 - `security -i` 每行最多读 4096 字节，所以一个值最长约 4000 字节。更长的值会被拒绝，不会被截断。
 - 保护是绑定在辅助程序这个二进制文件上的。重新编译或移动它之后，macOS 会对受保护的 key 重新询问。
 - Touch ID 弹窗上显示的理由，由启动辅助程序的一方提供。请看清弹窗内容；别的程序也可以用自己的措辞来请求受保护的 key。

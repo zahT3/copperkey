@@ -2,6 +2,25 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+Fixed
+
+- Turning protection on or off could delete a key when the new item could not be saved (value or note too
+  long, Touch ID helper missing, keychain locked). Lengths and the helper are now checked first, and the old
+  value stays stored until the new item exists.
+- `get` and `run` returned non-ASCII values as hex.
+- No more tracebacks when a command is not executable or a reader closes the pipe early (`| head`).
+
+Changed
+
+- `run` can be left out: `copperkey NAME -- CMD`, or `copperkey -- CMD` with a `.copperkey` file.
+- `add` asks only for a name. The service is guessed; change it or add a note with `edit`.
+- `run` reports every missing key at once.
+- `make install` works without the Xcode command line tools (no Touch ID helper then), and says so when
+  `~/.local/bin` is not on `PATH`.
+- `get` and `run` look up only the keys they need, all at the same time, instead of listing the whole keychain.
+
 ## [0.1.0] - 2026-12-05
 
 First public version.
@@ -11,4 +30,5 @@ First public version.
 - `edit --protect`: Touch ID before every read, enforced by the keychain access list.
 - Values longer than `security -i` can carry are refused instead of truncated.
 
+[0.2.0]: https://github.com/zahT3/copperkey/compare/v0.1.0...main
 [0.1.0]: https://github.com/zahT3/copperkey/releases/tag/v0.1.0
