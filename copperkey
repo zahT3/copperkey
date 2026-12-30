@@ -758,11 +758,12 @@ def cmd_scan(args):
         die("usage: copperkey scan [DIR] [--import]", 2)
     kc = Keychain()
     keys = kc.list()
-    word, stored = re.compile(rb"\b[A-Z][A-Z0-9_]*\b"), {n.encode() for n in keys}
+    pattern = re.compile(rb"\b(" + b"|".join(re.escape(n.encode()) for n in keys) + rb")\b") if keys else None
     refs, plain = {n: [] for n in keys}, []
     for path, fn, data in walk(root):
-        for n in stored.intersection(word.findall(data)):
-            refs[n.decode()].append(short(path))
+        if pattern:
+            for n in sorted({m.decode() for m in pattern.findall(data)}):
+                refs[n].append(short(path))
         if (fn.startswith(".env") or fn == ".envrc") and not fn.endswith((".example", ".sample", ".template")):
             for name, value in parse_env(data.decode("utf-8", "replace")):
                 if plaintext_secret(name, value) and NAME_RE.match(name):
