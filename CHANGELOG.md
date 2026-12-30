@@ -2,7 +2,13 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - Unreleased
+## [Unreleased]
+
+Added
+
+- Install with Homebrew: `brew install zahT3/tap/copperkey`.
+
+## [0.2.0] - 2026-12-30
 
 Added
 
@@ -38,5 +44,6 @@ First public version.
 - `edit --protect`: Touch ID before every read, enforced by the keychain access list.
 - Values longer than `security -i` can carry are refused instead of truncated.
 
-[0.2.0]: https://github.com/zahT3/copperkey/compare/v0.1.0...main
+[Unreleased]: https://github.com/zahT3/copperkey/compare/v0.2.0...main
+[0.2.0]: https://github.com/zahT3/copperkey/releases/tag/v0.2.0
 [0.1.0]: https://github.com/zahT3/copperkey/releases/tag/v0.1.0
