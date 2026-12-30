@@ -21,9 +21,11 @@ taken back.)
 |---|---|---|
 | `copperkey ls [WORD] [--json]` | names, service, hint (`sk-…a1b2`), last use. No values | yes |
 | `copperkey run [VAR=]NAME... -- CMD` | run CMD with the keys in its environment; captured output is masked | yes, **preferred** |
+| `copperkey NAME -- CMD` | short for `copperkey run NAME -- CMD` | yes |
 | `copperkey run -- CMD` | same, names from the project's `.copperkey` file | yes |
 | `copperkey scan [DIR]` | plaintext keys in `.env` files; which files use which key | yes |
 | `copperkey add NAME --paste --service S [--note N]` | store the key the user has copied | only after the user says it is copied |
+| `copperkey renew NAME --paste` | replace an existing value, preserving its details and protection | only after the user asks to replace this key and says the new value is copied |
 | `copperkey edit NAME --service/--note` | change details; the value is untouched | yes |
 | `copperkey mv OLD NEW` | rename | ask first |
 | `copperkey scan DIR --import` | move plaintext keys into the keychain | ask first |
@@ -49,7 +51,8 @@ taken back.)
    the conversation history and should be revoked and reissued, then stored as in step 1.
 6. **Plaintext keys in files.** Show `copperkey scan`. Import only after the user agrees, and leave
    removing values from their files to them.
-7. **Rotation.** The user creates a new key and copies it; then `copperkey add NAME --paste --force`.
+7. **Rotation.** The user can run `copperkey renew` in their terminal to select an existing key.
+   If they ask you to update it and confirm they copied the new value, use `copperkey renew NAME --paste`.
    `copperkey scan` lists what uses the key.
 8. **Protected keys** (`(Touch ID)` in `ls`) prompt the user on every read. Don't protect keys that
    unattended jobs need.

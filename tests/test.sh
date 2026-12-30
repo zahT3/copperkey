@@ -2,6 +2,7 @@
 # Runs copperkey against a throwaway keychain, a fake clipboard and a fake Touch ID helper.
 # Never touches the login keychain or the real clipboard.
 set -euo pipefail
+exec </dev/null  # run from a terminal, commands would stop to ask questions
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 CK="$ROOT/copperkey"
@@ -52,6 +53,31 @@ echo "$out" | grep -q 'Saved TAVILY_API_KEY  tvly-…abcd, clipboard cleared' ||
 [ -s "$T/clip" ] && fail "clipboard not cleared"; ok
 "$CK" add EMPTY_KEY --paste 2>/dev/null && fail "--paste with empty clipboard"; ok
 
+# Renewal updates an existing value without changing its identity, details or last use.
+echo 'start-value' | "$CK" add PICK_ALPHA_KEY --service alpha --note "keep this" >/dev/null
+echo 'other-value' | "$CK" add PICK_BETA_KEY --service beta --note "other" >/dev/null
+previous=$("$CK" ls pick_alpha --json)
+printf 'single-use-fixture-1234' > "$T/clip"
+"$CK" renew PICK_MISSING_KEY --paste >/dev/null 2>&1 && fail "renew created a key"; ok
+[ -s "$T/clip" ] || fail "renew consumed clipboard on error"; ok
+"$CK" renew pick --paste >/dev/null 2>&1 && fail "renew accepted partial name in script"; ok
+"$CK" renew --paste >/dev/null 2>&1 && fail "renew picked a name in script"; ok
+out=$("$CK" renew PICK_ALPHA_KEY --paste)
+echo "$out" | grep -q 'single-use-fixture' && fail "renew output leaked a value"; ok
+[ ! -s "$T/clip" ] || fail "renew left the pasted value"; ok
+"$CK" ls pick_alpha --json | python3 -c 'import sys,json
+a,b=json.loads(sys.argv[1])[0],json.load(sys.stdin)[0]
+assert a.pop("hint")!=b.pop("hint") and a==b' "$previous" || fail "renew changed metadata"; ok
+[ "$("$CK" get PICK_ALPHA_KEY)" = single-use-fixture-1234 ] || fail "renew --paste"; ok
+printf 'one\ntwo\n' | "$CK" renew PICK_ALPHA_KEY >/dev/null 2>&1 && fail "renew multiline"; ok
+"$CK" renew PICK_ALPHA_KEY </dev/null >/dev/null 2>&1 && fail "renew empty"; ok
+[ "$("$CK" get PICK_ALPHA_KEY)" = single-use-fixture-1234 ] || fail "failed renew changed value"; ok
+printf 'renewed-via-pipe' | "$CK" renew PICK_ALPHA_KEY >/dev/null
+[ "$("$CK" get PICK_ALPHA_KEY)" = renewed-via-pipe ] || fail "renew stdin"; ok
+printf 'xy' | "$CK" add TINY_KEY >/dev/null
+"$CK" ls tiny | grep -q 'xy' && fail "two-character value visible in hint"; ok
+python3 "$ROOT/tests/terminal.py" "$CK" "$T" || fail "interactive key selection"; ok
+
 # edit, mv, rm
 "$CK" edit TAVILY_API_KEY --note "search" >/dev/null
 "$CK" ls tavily | grep -q 'tavily .*search$' || fail "edit note"; ok
@@ -85,11 +111,30 @@ set +e; "$CK" run ACME_DEEPSEEK_API_KEY -- sh -c 'exit 7' >/dev/null; [ $? = 7 ]
 out=$("$CK" run --no-mask ACME_DEEPSEEK_API_KEY -- sh -c 'echo "$ACME_DEEPSEEK_API_KEY"')
 [ "$out" = ds-value-1234567890 ] || fail "--no-mask"; ok
 
+# "run" can be left out; every missing name is reported; a reader that stops early is not an error
+out=$("$CK" OPENROUTER_API_KEY -- sh -c 'test "$OPENROUTER_API_KEY" = new-value && echo short')
+[ "$out" = short ] || fail "NAME -- CMD"; ok
+out=$("$CK" DEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY OPENROUTER_API_KEY -- sh -c 'echo "$DEEPSEEK_API_KEY $OPENROUTER_API_KEY"')
+[ "$out" = '[copperkey:ACME_DEEPSEEK_API_KEY] [copperkey:OPENROUTER_API_KEY]' ] || fail "several keys: $out"; ok
+err=$("$CK" NOPE_ONE_KEY NOPE_TWO_KEY -- true 2>&1) && fail "missing names should fail"; ok
+[ "$(echo "$err" | grep -c 'no key named NOPE_')" = 2 ] || fail "all missing names: $err"; ok
+err=$("$CK" rnu OPENROUTER_API_KEY -- true 2>&1) && fail "unknown command"; ok
+echo "$err" | grep -q 'Did you mean copperkey run' || fail "command suggestion: $err"; ok
+set +e; "$CK" OPENROUTER_API_KEY -- "$T" >/dev/null 2>"$T/err"; [ $? = 126 ] || fail "exit code 126"; set -e; ok
+grep -q Traceback "$T/err" && fail "traceback: $(cat "$T/err")"; ok
+("$CK" OPENROUTER_API_KEY -- yes 2>"$T/err" || true) | head -1 >/dev/null
+[ -s "$T/err" ] && fail "closed pipe: $(cat "$T/err")"; ok
+
+err=$("$CK" run X_KEY=NOPE_ONE_KEY X_KEY=OPENROUTER_API_KEY -- true 2>&1) && fail "one variable, two keys"; ok
+echo "$err" | grep -q 'X_KEY is given two keys' || fail "two keys message: $err"; ok
+
 # .copperkey manifest, found in a parent directory
 mkdir -p "$T/proj/sub"
 printf '# keys for proj\nOPENROUTER_API_KEY\nDEEPSEEK_API_KEY=ACME_DEEPSEEK_API_KEY\n' > "$T/proj/.copperkey"
 out=$(cd "$T/proj/sub" && "$CK" run -- sh -c 'test -n "$OPENROUTER_API_KEY" && test -n "$DEEPSEEK_API_KEY" && echo both')
 [ "$out" = both ] || fail "manifest run"; ok
+out=$(cd "$T/proj/sub" && "$CK" -- sh -c 'test -n "$DEEPSEEK_API_KEY" && echo short')
+[ "$out" = short ] || fail "-- CMD with a manifest"; ok
 (cd "$T" && "$CK" run -- true 2>/dev/null) && fail "no manifest should fail"; ok
 
 # last use: names and times only
@@ -106,6 +151,11 @@ echo "$err" | grep -q 'not approved' || fail "denied message: $err"; ok
 "$CK" edit OPENROUTER_API_KEY --note "edited while protected" >/dev/null
 security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
   || fail "editing details kept protection"; ok
+printf 'protected-new-value' | "$CK" renew OPENROUTER_API_KEY >/dev/null
+"$CK" ls openrouter | grep -q '(Touch ID).*edited while protected' || fail "renew protection metadata"; ok
+security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
+  || fail "renew kept access list"; ok
+"$CK" get OPENROUTER_API_KEY >/dev/null 2>&1 && fail "protected read after renew"; ok
 
 # long values: up to the security -i line limit, never truncated
 long=$(python3 -c 'print(("ck_9;" * 900)[:3850])')
@@ -123,9 +173,78 @@ mkdir "$T/shim"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv.log"\nexec /usr/bin/security "$@"\n' "$T" > "$T/shim/security"
 chmod +x "$T/shim/security"
 echo 'sk-argv-probe "q" \b $x' | PATH="$T/shim:$PATH" "$CK" add ARGV_PROBE_KEY >/dev/null
+echo 'ck-renew-argv-probe-98765' | PATH="$T/shim:$PATH" "$CK" renew PICK_ALPHA_KEY >/dev/null
+grep -q 'ck-renew-argv-probe' "$T/argv.log" && fail "renew passed value in argv"; ok
 PATH="$T/shim:$PATH" "$CK" mv ARGV_PROBE_KEY ARGV_PROBE2_KEY >/dev/null
 [ "$("$CK" get ARGV_PROBE2_KEY)" = 'sk-argv-probe "q" \b $x' ] || fail "quotes, backslashes, spaces"; ok
 grep -q 'sk-argv-probe' "$T/argv.log" && fail "value in security argv"; ok
+
+# non-ASCII values come back as they went in, and so does a value that looks like their hex form
+echo 'pässwörd-123456' | "$CK" add UNICODE_PASSWORD >/dev/null
+[ "$("$CK" get UNICODE_PASSWORD)" = 'pässwörd-123456' ] || fail "non-ASCII value: $("$CK" get UNICODE_PASSWORD)"; ok
+echo '70c3a4737377c3b6' | "$CK" add HEX_TOKEN >/dev/null
+[ "$("$CK" get HEX_TOKEN)" = 70c3a4737377c3b6 ] || fail "hex-looking value"; ok
+
+# switching protection never loses the key, whatever goes wrong
+echo 'precious-1234567890' | "$CK" add PRECIOUS_KEY >/dev/null
+kept() { [ "$("$CK" get PRECIOUS_KEY)" = precious-1234567890 ] || fail "key lost: $1"; ok; }
+printf '%s\n' "$too_long" | "$CK" add PRECIOUS_KEY --protect --force >/dev/null 2>&1 && fail "over-long protected value"; kept "long value"
+"$CK" edit PRECIOUS_KEY --protect --note "$too_long" 2>/dev/null && fail "over-long protected note"; kept "long note"
+err=$(COPPERKEY_AUTH="$T/none" "$CK" edit PRECIOUS_KEY --protect 2>&1) && fail "protected without a helper"; kept "no helper"
+echo "$err" | grep -q 'helper is missing' || fail "missing helper message: $err"; ok
+mkdir "$T/flaky"  # fails the write that follows the delete, once
+cat > "$T/flaky/security" <<EOF
+#!/bin/sh
+if [ "\$1" = -i ] && [ -e "$T/flaky/deleted" ]; then rm "$T/flaky/deleted"; exit 1; fi
+if [ "\$1" = delete-generic-password ] && [ ! -e "$T/flaky/once" ]; then touch "$T/flaky/deleted" "$T/flaky/once"; fi
+exec /usr/bin/security "\$@"
+EOF
+chmod +x "$T/flaky/security"
+err=$(PATH="$T/flaky:$PATH" "$CK" edit PRECIOUS_KEY --protect 2>&1) && fail "failed write reported as success"; kept "failed write"
+echo "$err" | grep -q 'old key is unchanged' || fail "failed write message: $err"; ok
+"$CK" edit PRECIOUS_KEY --protect >/dev/null
+"$CK" ls precious | grep -q 'PRECIOUS_KEY .*(Touch ID)' || fail "protect after failures"; ok
+"$CK" ls | grep -q COPPERKEY_OLD && fail "backup left behind"; ok
+
+# the temporary copy never takes the name of a key that is already there
+echo 'precious-1234567890' | "$CK" add SECOND_KEY >/dev/null
+echo 'also-kept-1234567' | "$CK" add SECOND_KEY_COPPERKEY_OLD >/dev/null
+"$CK" edit SECOND_KEY --protect >/dev/null
+[ "$("$CK" get SECOND_KEY_COPPERKEY_OLD)" = also-kept-1234567 ] || fail "backup overwrote a key"; ok
+"$CK" ls | grep -q COPPERKEY_OLD2 && fail "second backup left behind"; ok
+
+# a lookup that fails is not a missing key: nothing is overwritten
+mkdir "$T/locked"
+cat > "$T/locked/security" <<EOF
+#!/bin/sh
+case "\$*" in find-generic-password*apikey/ACME_DEEPSEEK_API_KEY*) exit 36;; esac
+exec /usr/bin/security "\$@"
+EOF
+chmod +x "$T/locked/security"
+err=$(echo 'overwritten-12345' | PATH="$T/locked:$PATH" "$CK" add ACME_DEEPSEEK_API_KEY 2>&1) && fail "add after a failed lookup"; ok
+echo "$err" | grep -q 'cannot read ACME_DEEPSEEK_API_KEY' || fail "failed lookup message: $err"; ok
+PATH="$T/locked:$PATH" "$CK" mv UNICODE_PASSWORD ACME_DEEPSEEK_API_KEY 2>/dev/null && fail "mv after a failed lookup"; ok
+[ "$("$CK" get ACME_DEEPSEEK_API_KEY)" = ds-value-1234567890 ] || fail "failed lookup overwrote a key"; ok
+
+# value saved, details not: say so
+mkdir "$T/half"
+cat > "$T/half/security" <<EOF
+#!/bin/sh
+[ "\$1" = -i ] || exec /usr/bin/security "\$@"
+line=\$(cat)
+case "\$line" in *'"-G"'*) exit 1;; esac
+printf '%s\n' "\$line" | /usr/bin/security -i
+EOF
+chmod +x "$T/half/security"
+err=$(echo 'half-saved-1234567' | PATH="$T/half:$PATH" "$CK" renew HEX_TOKEN 2>&1) && fail "half a save reported as success"; ok
+echo "$err" | grep -q 'the new value was saved, but' || fail "half-saved message: $err"; ok
+[ "$("$CK" get HEX_TOKEN)" = half-saved-1234567 ] || fail "half-saved value"; ok
+
+# many names at once stay within a small open-file limit
+many=$(for i in $(seq 130); do echo "MANY_${i}_KEY"; done)
+# shellcheck disable=SC2086
+err=$(ulimit -n 100; "$CK" run $many -- true 2>&1) && fail "missing names should fail"; ok
+[ "$(echo "$err" | grep -c 'no key named MANY_')" = 130 ] || fail "130 names: $(echo "$err" | tail -1)"; ok
 
 # legacy items (no metadata) still list
 security add-generic-password -a "$USER" -s apikey/LEGACY_TOKEN -j "old comment" -w legacy-value "$COPPERKEY_KEYCHAIN"

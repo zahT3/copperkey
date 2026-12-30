@@ -15,10 +15,10 @@ No `.env` files with plaintext keys, no keys in shell history, and no key values
 
 ```sh
 git clone https://github.com/zahT3/copperkey && cd copperkey
-make install        # links copperkey into ~/.local/bin and builds the Touch ID helper
+make install        # links copperkey into ~/.local/bin and builds the Touch ID helper if it can
 ```
 
-Requires macOS and Python 3.9 or later (the system `python3` works). Building the Touch ID helper needs the Xcode command line tools.
+Requires macOS and Python 3.9 or later (the system `python3` works). The Touch ID helper, needed only for `--protect`, is built when the Xcode command line tools are installed.
 
 `make uninstall` removes the link. Your keys stay in the keychain; delete them with `copperkey rm` or in Keychain Access.
 
@@ -26,14 +26,33 @@ Copperkey is macOS only. Listing without reading values, and Touch ID per key, b
 
 ## Use
 
+To replace an existing key, copy its new value and run `copperkey renew`. Type part of a name,
+service or note to filter the list. Use ↑ and ↓ to select a key, then press Enter. Check the name
+and masked hint before confirming. If the clipboard has no key-like value, enter the new value at
+the hidden prompt.
+
+```sh
+copperkey                            # choose a key, then an action
+copperkey renew anthropic            # open a filtered picker
+copperkey renew ANTHROPIC_API_KEY    # skip the picker
+```
+
+Esc goes back or cancels. Ctrl-U clears the filter. Renewal keeps the service, note, creation
+date, last use and Touch ID settings. After a successful clipboard update, Copperkey clears the
+clipboard if the same value is still there. Scripts must use an exact existing name with
+`copperkey renew NAME --paste` or provide a single line on stdin. Neither asks for confirmation
+when stdin is redirected.
+
 | Command | What it does |
 |---|---|
-| `copperkey add [NAME]` | Store a key. Copy it first: Copperkey offers the clipboard value and clears the clipboard after saving. `--paste` does the same without prompts. |
+| `copperkey manage [WORD]` | Browse, renew, edit, rename or delete a key. Running `copperkey` in a terminal opens the same list. Browsing reads metadata only. |
+| `copperkey renew [NAME or WORD]` | Replace just the value of an existing key. Omit the name to pick one. |
+| `copperkey add [NAME]` | Store a key. Copy it first: Copperkey offers the clipboard value and a name, guesses the service, and clears the clipboard after saving. `--paste` does the same without prompts. |
 | `copperkey ls [WORD]` | List keys with their service, a hint like `sk-…a1b2`, and when they were last used. Never reads values. `--json` for scripts. |
-| `copperkey run NAME... -- CMD` | Run `CMD` with those keys in its environment. `VAR=NAME` injects a key under another variable name. |
+| `copperkey run NAME... -- CMD` | Run `CMD` with those keys in its environment. `VAR=NAME` injects a key under another variable name. `run` can be left out: `copperkey NAME -- CMD`. |
 | `copperkey run -- CMD` | Same, with names read from the nearest `.copperkey` file (one name or `VAR=NAME` per line). |
 | `copperkey get NAME` | Print a value, for `$(copperkey get NAME)`. |
-| `copperkey edit NAME` | Change the service or note. `--protect` makes every read ask for Touch ID. |
+| `copperkey edit [NAME]` | Change the service or note. Omit the name to pick one. `--protect` makes every read ask for Touch ID. |
 | `copperkey mv OLD NEW` / `rm NAME` | Rename or delete. |
 | `copperkey scan [DIR]` | Find plaintext keys in `.env` files and the files that use each stored key. `--import` moves plaintext keys into the keychain. |
 
@@ -64,6 +83,8 @@ To keep a key from the agent entirely, put it behind a credential-injecting prox
 
 ### Limits
 
+- Values shorter than 8 characters are not masked: replacing them would garble ordinary output.
+- Masking replaces the exact value. A program that prints a key encoded (base64, URL-escaped) or cut into pieces gets past it.
 - `security -i` reads at most 4096 bytes per line, so a value can be about 4000 bytes. Longer values are refused, never truncated.
 - Protection is tied to the helper binary. Rebuilding or moving it makes macOS ask again for protected keys.
 - The Touch ID prompt shows a reason supplied by whoever started the helper. Read the prompt; another program can ask for a protected key with its own wording.
