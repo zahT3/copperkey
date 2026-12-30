@@ -20,7 +20,7 @@ uninstall:
 
 lint:
 	python3 -m py_compile copperkey
-	@if command -v shellcheck >/dev/null; then shellcheck -S warning tests/test.sh; fi
+	@if command -v shellcheck >/dev/null; then shellcheck -S warning tests/test.sh tests/homebrew.sh; fi
 
 test: build/copperkey-auth
 	bash tests/test.sh
