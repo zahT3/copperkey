@@ -14,6 +14,12 @@
 ## 安装
 
 ```sh
+brew install zahT3/copperkey/copperkey
+```
+
+或者从源码安装：
+
+```sh
 git clone https://github.com/zahT3/copperkey && cd copperkey
 make install        # 把 copperkey 链接到 ~/.local/bin，并在条件允许时编译 Touch ID 辅助程序
 ```
@@ -21,6 +27,8 @@ make install        # 把 copperkey 链接到 ~/.local/bin，并在条件允许�
 需要 macOS 和 Python 3.9 或更新版本（系统自带的 `python3` 就行）。Touch ID 辅助程序只有 `--protect` 会用到，装了 Xcode 命令行工具时会自动编译。
 
 `make uninstall` 删除这个链接。key 仍留在钥匙串里，用 `copperkey rm` 或"钥匙串访问"删除。
+
+从源码安装改用 Homebrew 时，先在克隆的仓库里运行 `make uninstall`，否则 `PATH` 里排在前面的 `copperkey` 会生效（用 `which -a copperkey` 查看）。两种安装读取的是同一批 key。受保护的 key 只信任保存它时用的辅助程序，换另一个来读时 macOS 会先询问。要让 key 信任新的辅助程序，运行 `copperkey edit NAME --unprotect`，再运行 `--protect`。
 
 Copperkey 只支持 macOS。不读值就能列出 key、给单个 key 加 Touch ID，这两件事都依赖 macOS 钥匙串。
 
