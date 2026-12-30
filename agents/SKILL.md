@@ -21,6 +21,7 @@ taken back.)
 |---|---|---|
 | `copperkey ls [WORD] [--json]` | names, service, hint (`sk-…a1b2`), last use. No values | yes |
 | `copperkey run [VAR=]NAME... -- CMD` | run CMD with the keys in its environment; captured output is masked | yes, **preferred** |
+| `copperkey NAME -- CMD` | short for `copperkey run NAME -- CMD` | yes |
 | `copperkey run -- CMD` | same, names from the project's `.copperkey` file | yes |
 | `copperkey scan [DIR]` | plaintext keys in `.env` files; which files use which key | yes |
 | `copperkey add NAME --paste --service S [--note N]` | store the key the user has copied | only after the user says it is copied |

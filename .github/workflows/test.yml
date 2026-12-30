@@ -17,12 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
+        # The README promises the system Python (3.9), so test with it too.
+        python: [runner, system]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: make lint
-      - run: make test
-      # The README promises the system Python (3.9), so test with it too.
-      - run: PATH="/usr/bin:$PATH" make test
+      - if: matrix.python == 'system'
+        run: |
+          mkdir "$RUNNER_TEMP/python"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/python/python3"
+          echo "$RUNNER_TEMP/python" >> "$GITHUB_PATH"
+      - run: python3 --version && make test
