@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """copperkey: API keys in the macOS Keychain, handed to one command at a time.
 
-Usage: copperkey <command> [options]
+Usage: copperkey [command] [options]
 
+  [manage [WORD]]
+        Browse keys in the terminal. Type to filter, arrows to move, Enter to act.
+  renew [NAME|WORD] [--paste]
+        Replace only the value of an existing key. Omit NAME to pick from a list.
+        In scripts, give the exact NAME and use --paste or pipe the new value.
   add [NAME] [--paste] [--service S] [--note N] [--protect] [--force]
         Store a key. Offers a key-like clipboard value, then asks for the rest.
   ls [WORD...] [--json]
@@ -13,7 +18,7 @@ Usage: copperkey <command> [options]
         that output is not a terminal (for example, when an agent captures it).
   get NAME
         Print a value, for $(copperkey get NAME).
-  edit NAME [--service S] [--note N] [--protect | --unprotect]
+  edit [NAME] [--service S] [--note N] [--protect | --unprotect]
         Change a key's details. --protect makes every read ask for Touch ID.
   mv OLD NEW
   rm NAME [--yes]
@@ -21,6 +26,8 @@ Usage: copperkey <command> [options]
         Find plaintext keys in .env files, and files that use stored names.
 
 Examples:
+  copperkey renew                               # pick a key after copying its replacement
+  copperkey renew anthropic                     # start with a filtered list
   copperkey add                                 # after copying a key
   copperkey run OPENAI_API_KEY -- python app.py
   copperkey run DEEPSEEK_API_KEY=WORK_DEEPSEEK_API_KEY -- npm run dev
@@ -280,6 +287,8 @@ def check_name(name, what="name"):
 
 def hint(value):
     # Like Anthropic's console: the public prefix and the last few characters, enough to match a dashboard row.
+    if len(value) <= 2:
+        return "…"
     if len(value) < 16:
         return "…" + value[-2:]
     prefix = next((p for p, _ in PREFIXES if value.startswith(p)), value[:3])
@@ -312,8 +321,7 @@ def looks_like_key(s):
 
 def clear_clipboard(value):
     if clipboard() == value:
-        subprocess.run(["pbcopy"], input="", text=True)
-        return True
+        return subprocess.run(["pbcopy"], input="", text=True).returncode == 0
     return False
 
 
@@ -369,15 +377,132 @@ def table(rows):
         print("  ".join(c + " " * (w - width(c)) for c, w in zip(r, widths)).rstrip())
 
 
+# ---------- interactive selection ----------
+
+def matches(key, words):
+    text = f"{key.name} {key.service} {key.note}".casefold()
+    return all(word.casefold() in text for word in words)
+
+
+def pick_key(keys, title, query="", actions=False):
+    """The picker works entirely on metadata. Restore the terminal before any prompt."""
+    if not (tty() and sys.stdout.isatty()):
+        die("selecting a key needs a terminal. Give its exact name instead", 2)
+    if not keys:
+        die("no keys yet. Copy one and run: copperkey add")
+    import curses
+    ordered = sorted(keys.values(), key=lambda k: k.name)
+    col = max(width(k.name) for k in ordered) + 3
+    used = load_used()
+
+    def picker(screen):
+        nonlocal query
+        if hasattr(curses, "set_escdelay"):
+            curses.set_escdelay(60)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass  # Some terminals have no switchable cursor.
+        index, action = 0, None
+        while True:
+            h, w = screen.getmaxyx()
+            screen.erase()
+
+            def line(row, text, style=0):
+                if not 0 <= row < h:
+                    return
+                chars, remaining = [], w - 1
+                for c in text:
+                    c = c if c.isprintable() else " "
+                    remaining -= width(c)
+                    if remaining < 0:
+                        break
+                    chars.append(c)
+                screen.addstr(row, 0, "".join(chars), style)
+
+            rows = [k for k in ordered if matches(k, query.split())]
+            index = min(index, max(0, len(rows) - 1))
+            key = rows[index] if rows else None
+            page = max(1, h - 7)
+            if h < 8 or w < 32:
+                line(0, "Resize terminal or Esc to quit")
+            elif action is not None:
+                options = [("renew", "Renew value"), ("edit", "Edit service and note"),
+                           ("mv", "Rename"), ("rm", "Delete")]
+                line(0, f"  Copperkey   /   {key.name}", curses.A_BOLD)
+                line(1, f"  {key.service or '-'}   {key.note}", curses.A_DIM)
+                for n, (_, label) in enumerate(options):
+                    line(3 + n, ("  > " if n == action else "    ") + label,
+                         curses.A_REVERSE if n == action else 0)
+                line(h-1, "  ↑ ↓ Move    Enter Select    Esc Back")
+            else:
+                line(0, f"  Copperkey   /   {title}   {len(rows)}/{len(ordered)}", curses.A_BOLD)
+                # Don't echo accidental pastes of a credential into the search field.
+                prompt = query if key else "no matches"
+                line(1, "  Filter   " + (prompt or "type a name, service or note"), curses.A_DIM)
+                start = max(0, min(index - page // 2, len(rows) - page))
+                for n, item in enumerate(rows[start:start+page], start):
+                    label = item.name
+                    if w >= col + 32:
+                        label += " " * (col - width(label)) + (item.service or "-")
+                    if item.protected:
+                        label += "  [Touch ID]"
+                    line(n - start + 3, ("  > " if n == index else "    ") + label,
+                         curses.A_REVERSE if n == index else 0)
+                if key:
+                    line(h-3, f"  {key.service or '-'}   {key.hint or '-'}   Last used {ago(used.get(key.name))}")
+                    line(h-2, f"  {key.note}", curses.A_DIM)
+                else:
+                    line(3, "  No matches. Ctrl-U clears the filter.")
+                line(h-1, "  ↑ ↓ Move    Enter Select    Esc Cancel    Ctrl-U Clear")
+            screen.refresh()
+            c = screen.get_wch()
+            if c in ("\x1b", "\x04"):
+                if action is None:
+                    return None
+                action = None
+            elif h < 8 or w < 32:
+                continue
+            elif c in (curses.KEY_DOWN, curses.KEY_UP):
+                step = 1 if c == curses.KEY_DOWN else -1
+                if action is not None:
+                    action = max(0, min(action + step, len(options) - 1))
+                elif key:
+                    index = (index + step) % len(rows)
+            elif c in ("\n", "\r", curses.KEY_ENTER) and key:
+                if not actions:
+                    return key
+                if action is not None:
+                    return key, options[action][0]
+                action = 0
+            elif action is None:
+                if c in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    query = query[:-1]
+                elif c == "\x15":
+                    query = ""
+                elif isinstance(c, str) and c.isprintable():
+                    query += c
+                else:
+                    continue
+                index = 0
+
+    try:
+        chosen = curses.wrapper(picker)
+    except curses.error:
+        die("cannot open the terminal picker. Use copperkey ls and give the exact name")
+    if chosen is None:
+        print("Cancelled. Nothing changed.")
+        sys.exit(0)
+    return chosen
+
+
 # ---------- commands ----------
 
 def cmd_ls(args):
     words, o = parse(args, flags=("--json",))
     kc_keys = Keychain().list()
     used = load_used()
-    keys = sorted(kc_keys.values(), key=lambda k: k.name)
-    for w in words:
-        keys = [k for k in keys if w.lower() in f"{k.name} {k.service} {k.note}".lower()]
+    keys = sorted((k for k in kc_keys.values() if matches(k, words)), key=lambda k: k.name)
     if o.get("json"):
         print(json.dumps([k.json(used) for k in keys], ensure_ascii=False, indent=2))
     elif not kc_keys:
@@ -454,12 +579,72 @@ def cmd_add(args):
     print(f"Saved {name}  {hint(value)}{tail}")
 
 
+def cmd_manage(args):
+    words, _ = parse(args)
+    selected, action = pick_key(Keychain().list(), "Manage keys", " ".join(words), actions=True)
+    if action == "mv":
+        new = ask(f"Rename {selected.name} to")
+        if not new or new == selected.name:
+            print("Nothing changed")
+            return
+        cmd_mv([selected.name, new])
+    else:
+        COMMANDS[action]([selected.name])
+
+
+def cmd_renew(args):
+    pos, o = parse(args, flags=("--paste",))
+    interactive = tty()
+    if len(pos) > 1 or (not pos and not interactive):
+        die("usage: copperkey renew [NAME|WORD] [--paste]. Scripts need an exact name", 2)
+    kc = Keychain()
+    keys = kc.list()
+    name = pos[0] if pos else ""
+    if name in keys or not interactive:
+        key = lookup(name, keys)
+    else:
+        key = pick_key(keys, "Renew value", name)
+        name = key.name
+        check_name(name)
+
+    clip = clipboard() if interactive or o.get("paste") else ""
+    pasted = o.get("paste") or (interactive and looks_like_key(clip))
+    if pasted:
+        if not clip or "\n" in clip or "\r" in clip or "\0" in clip:
+            die("the clipboard has no single-line text. Copy the new key first")
+        value = clip
+    elif interactive:
+        import warnings
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                value = getpass.getpass(f"New value for {name} (hidden): ").strip()
+        except (EOFError, getpass.GetPassWarning):
+            die("cannot read a hidden value. Nothing changed")
+    else:
+        value = sys.stdin.read().strip()
+    if not value:
+        die("no value given. Nothing was saved")
+    if interactive:
+        source = "clipboard" if pasted else "new"
+        if not confirm(f"Replace {name} with the {source} value ({hint(value)})?", True):
+            die("nothing changed")
+    # Another terminal may have renamed or removed this item while we were reading input.
+    current = lookup(name, kc.list())
+    if current.meta != key.meta or current.note != key.note:
+        die(f"{name} changed while selecting. Run renew again")
+    key.save(kc, value)
+    tail = ", clipboard cleared" if pasted and clear_clipboard(value) else ""
+    print(f"Renewed {name}  {key.hint}{tail}")
+
+
 def cmd_edit(args):
     pos, o = parse(args, valued=("--service", "--note"), flags=("--protect", "--unprotect"))
-    if len(pos) != 1 or (o.get("protect") and o.get("unprotect")):
-        die("usage: copperkey edit NAME [--service S] [--note N] [--protect | --unprotect]", 2)
+    if len(pos) > 1 or (not pos and not tty()) or (o.get("protect") and o.get("unprotect")):
+        die("usage: copperkey edit [NAME] [--service S] [--note N] [--protect | --unprotect]", 2)
     kc = Keychain()
-    key = lookup(pos[0], kc.list())
+    keys = kc.list()
+    key = lookup(pos[0], keys) if pos else pick_key(keys, "Edit details")
     if not o:
         if not tty():
             die("say what to change: --service, --note, --protect or --unprotect", 2)
@@ -733,11 +918,14 @@ def cmd_scan(args):
     print(f"Imported {added}. The .env files are unchanged; remove the plaintext values yourself.")
 
 
-COMMANDS = {"ls": cmd_ls, "add": cmd_add, "run": cmd_run, "get": cmd_get, "edit": cmd_edit, "mv": cmd_mv,
+COMMANDS = {"manage": cmd_manage, "renew": cmd_renew, "ls": cmd_ls, "add": cmd_add, "run": cmd_run,
+            "get": cmd_get, "edit": cmd_edit, "mv": cmd_mv,
             "rm": cmd_rm, "scan": cmd_scan}
 
 
 def main():
+    if len(sys.argv) < 2 and tty() and sys.stdout.isatty():
+        sys.argv.append("manage")
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return

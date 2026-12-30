@@ -26,14 +26,26 @@ Copperkey 只支持 macOS。不读值就能列出 key、给单个 key 加 Touch 
 
 ## 用法
 
+**更新已有密钥**时，先复制新值，再在终端运行 `copperkey renew`。输入名字、服务商或备注来筛选，用 ↑ ↓ 选择，按回车。核对名称和新值的打码提示，再按回车确认。没有合适的剪贴板内容时，按提示输入新值，屏幕不会显示输入内容。
+
+```sh
+copperkey                    # 选中一项后可更新值、改资料、重命名或删除
+copperkey renew anthropic    # 先筛选出与 anthropic 相关的密钥
+copperkey renew ANTHROPIC_API_KEY    # 已知完整名称时直接更新
+```
+
+在列表里按 Esc 返回或取消，按 Ctrl-U 清空筛选。更新只替换已存在的值，保留服务商、备注、创建日期、使用记录和 Touch ID 设置。更新成功后，若剪贴板仍是刚才使用的密钥，Copperkey 会清空它。脚本必须给出完整名称，可用 `copperkey renew NAME --paste`，也可通过标准输入传入一行新值。脚本执行时不会再提问。
+
 | 命令 | 作用 |
 |---|---|
+| `copperkey manage [关键词]` | 打开交互列表。直接在终端输入 `copperkey` 也可进入。浏览列表不读取密钥值。 |
+| `copperkey renew [名称或关键词]` | 只更新密钥值。省略名称时从列表选择。 |
 | `copperkey add [NAME]` | 存一个 key。先复制它：Copperkey 会问是否使用剪贴板里的值，存好后清空剪贴板。`--paste` 做同样的事，但不提问。 |
 | `copperkey ls [WORD]` | 列出 key 的服务商、形如 `sk-…a1b2` 的提示和上次使用时间。不读取值。`--json` 供脚本使用。 |
 | `copperkey run NAME... -- CMD` | 运行 `CMD`，并把这些 key 放进它的环境变量。`VAR=NAME` 可以换一个变量名注入。 |
 | `copperkey run -- CMD` | 同上，key 的名字从最近的 `.copperkey` 文件读取（每行一个名字或 `VAR=NAME`）。 |
 | `copperkey get NAME` | 打印值，用于 `$(copperkey get NAME)`。 |
-| `copperkey edit NAME` | 修改服务商或备注。`--protect` 让每次读取都要 Touch ID。 |
+| `copperkey edit [NAME]` | 修改服务商或备注。省略名称时从列表选择。`--protect` 让每次读取都要 Touch ID。 |
 | `copperkey mv OLD NEW` / `rm NAME` | 重命名或删除。 |
 | `copperkey scan [DIR]` | 找出 `.env` 文件里的明文 key，以及用到每个已存 key 的文件。`--import` 把明文 key 存进钥匙串。 |
 

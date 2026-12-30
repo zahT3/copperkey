@@ -26,14 +26,33 @@ Copperkey is macOS only. Listing without reading values, and Touch ID per key, b
 
 ## Use
 
+To replace an existing key, copy its new value and run `copperkey renew`. Type part of a name,
+service or note to filter the list. Use ↑ and ↓ to select a key, then press Enter. Check the name
+and masked hint before confirming. If the clipboard has no key-like value, enter the new value at
+the hidden prompt.
+
+```sh
+copperkey                            # choose a key, then an action
+copperkey renew anthropic            # open a filtered picker
+copperkey renew ANTHROPIC_API_KEY    # skip the picker
+```
+
+Esc goes back or cancels. Ctrl-U clears the filter. Renewal keeps the service, note, creation
+date, last use and Touch ID settings. After a successful clipboard update, Copperkey clears the
+clipboard if the same value is still there. Scripts must use an exact existing name with
+`copperkey renew NAME --paste` or provide a single line on stdin. Neither asks for confirmation
+when stdin is redirected.
+
 | Command | What it does |
 |---|---|
+| `copperkey manage [WORD]` | Browse, renew, edit, rename or delete a key. Running `copperkey` in a terminal opens the same list. Browsing reads metadata only. |
+| `copperkey renew [NAME or WORD]` | Replace just the value of an existing key. Omit the name to pick one. |
 | `copperkey add [NAME]` | Store a key. Copy it first: Copperkey offers the clipboard value and clears the clipboard after saving. `--paste` does the same without prompts. |
 | `copperkey ls [WORD]` | List keys with their service, a hint like `sk-…a1b2`, and when they were last used. Never reads values. `--json` for scripts. |
 | `copperkey run NAME... -- CMD` | Run `CMD` with those keys in its environment. `VAR=NAME` injects a key under another variable name. |
 | `copperkey run -- CMD` | Same, with names read from the nearest `.copperkey` file (one name or `VAR=NAME` per line). |
 | `copperkey get NAME` | Print a value, for `$(copperkey get NAME)`. |
-| `copperkey edit NAME` | Change the service or note. `--protect` makes every read ask for Touch ID. |
+| `copperkey edit [NAME]` | Change the service or note. Omit the name to pick one. `--protect` makes every read ask for Touch ID. |
 | `copperkey mv OLD NEW` / `rm NAME` | Rename or delete. |
 | `copperkey scan [DIR]` | Find plaintext keys in `.env` files and the files that use each stored key. `--import` moves plaintext keys into the keychain. |
 

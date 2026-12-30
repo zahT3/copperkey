@@ -52,6 +52,31 @@ echo "$out" | grep -q 'Saved TAVILY_API_KEY  tvly-…abcd, clipboard cleared' ||
 [ -s "$T/clip" ] && fail "clipboard not cleared"; ok
 "$CK" add EMPTY_KEY --paste 2>/dev/null && fail "--paste with empty clipboard"; ok
 
+# Renewal updates an existing value without changing its identity, details or last use.
+echo 'start-value' | "$CK" add PICK_ALPHA_KEY --service alpha --note "keep this" >/dev/null
+echo 'other-value' | "$CK" add PICK_BETA_KEY --service beta --note "other" >/dev/null
+previous=$("$CK" ls pick_alpha --json)
+printf 'single-use-fixture-1234' > "$T/clip"
+"$CK" renew PICK_MISSING_KEY --paste >/dev/null 2>&1 && fail "renew created a key"; ok
+[ -s "$T/clip" ] || fail "renew consumed clipboard on error"; ok
+"$CK" renew pick --paste >/dev/null 2>&1 && fail "renew accepted partial name in script"; ok
+"$CK" renew --paste >/dev/null 2>&1 && fail "renew picked a name in script"; ok
+out=$("$CK" renew PICK_ALPHA_KEY --paste)
+echo "$out" | grep -q 'single-use-fixture' && fail "renew output leaked a value"; ok
+[ ! -s "$T/clip" ] || fail "renew left the pasted value"; ok
+"$CK" ls pick_alpha --json | python3 -c 'import sys,json
+a,b=json.loads(sys.argv[1])[0],json.load(sys.stdin)[0]
+assert a.pop("hint")!=b.pop("hint") and a==b' "$previous" || fail "renew changed metadata"; ok
+[ "$("$CK" get PICK_ALPHA_KEY)" = single-use-fixture-1234 ] || fail "renew --paste"; ok
+printf 'one\ntwo\n' | "$CK" renew PICK_ALPHA_KEY >/dev/null 2>&1 && fail "renew multiline"; ok
+"$CK" renew PICK_ALPHA_KEY </dev/null >/dev/null 2>&1 && fail "renew empty"; ok
+[ "$("$CK" get PICK_ALPHA_KEY)" = single-use-fixture-1234 ] || fail "failed renew changed value"; ok
+printf 'renewed-via-pipe' | "$CK" renew PICK_ALPHA_KEY >/dev/null
+[ "$("$CK" get PICK_ALPHA_KEY)" = renewed-via-pipe ] || fail "renew stdin"; ok
+printf 'xy' | "$CK" add TINY_KEY >/dev/null
+"$CK" ls tiny | grep -q 'xy' && fail "two-character value visible in hint"; ok
+python3 "$ROOT/tests/terminal.py" "$CK" "$T" || fail "interactive key selection"; ok
+
 # edit, mv, rm
 "$CK" edit TAVILY_API_KEY --note "search" >/dev/null
 "$CK" ls tavily | grep -q 'tavily .*search$' || fail "edit note"; ok
@@ -106,6 +131,11 @@ echo "$err" | grep -q 'not approved' || fail "denied message: $err"; ok
 "$CK" edit OPENROUTER_API_KEY --note "edited while protected" >/dev/null
 security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
   || fail "editing details kept protection"; ok
+printf 'protected-new-value' | "$CK" renew OPENROUTER_API_KEY >/dev/null
+"$CK" ls openrouter | grep -q '(Touch ID).*edited while protected' || fail "renew protection metadata"; ok
+security dump-keychain -a "$COPPERKEY_KEYCHAIN" | grep -A12 'apikey/OPENROUTER_API_KEY' | grep -q "$T/bin/fake-auth" \
+  || fail "renew kept access list"; ok
+"$CK" get OPENROUTER_API_KEY >/dev/null 2>&1 && fail "protected read after renew"; ok
 
 # long values: up to the security -i line limit, never truncated
 long=$(python3 -c 'print(("ck_9;" * 900)[:3850])')
@@ -123,6 +153,8 @@ mkdir "$T/shim"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv.log"\nexec /usr/bin/security "$@"\n' "$T" > "$T/shim/security"
 chmod +x "$T/shim/security"
 echo 'sk-argv-probe "q" \b $x' | PATH="$T/shim:$PATH" "$CK" add ARGV_PROBE_KEY >/dev/null
+echo 'ck-renew-argv-probe-98765' | PATH="$T/shim:$PATH" "$CK" renew PICK_ALPHA_KEY >/dev/null
+grep -q 'ck-renew-argv-probe' "$T/argv.log" && fail "renew passed value in argv"; ok
 PATH="$T/shim:$PATH" "$CK" mv ARGV_PROBE_KEY ARGV_PROBE2_KEY >/dev/null
 [ "$("$CK" get ARGV_PROBE2_KEY)" = 'sk-argv-probe "q" \b $x' ] || fail "quotes, backslashes, spaces"; ok
 grep -q 'sk-argv-probe' "$T/argv.log" && fail "value in security argv"; ok
