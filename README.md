@@ -14,7 +14,7 @@ No `.env` files with plaintext keys, no keys in shell history, and no key values
 ## Install
 
 ```sh
-brew install zahT3/copperkey/copperkey
+brew install zahT3/tap/copperkey
 ```
 
 Or from source:

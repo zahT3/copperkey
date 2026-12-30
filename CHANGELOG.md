@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 Added
 
-- Install with Homebrew: `brew install zahT3/copperkey/copperkey`.
+- Install with Homebrew: `brew install zahT3/tap/copperkey`.
 
 ## [0.2.0] - 2026-12-30
 

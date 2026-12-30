@@ -14,7 +14,7 @@
 ## 安装
 
 ```sh
-brew install zahT3/copperkey/copperkey
+brew install zahT3/tap/copperkey
 ```
 
 或者从源码安装：
