@@ -28,7 +28,13 @@ make install        # 把 copperkey 链接到 ~/.local/bin，并在条件允许�
 
 `make uninstall` 删除这个链接。key 仍留在钥匙串里，用 `copperkey rm` 或"钥匙串访问"删除。
 
-从源码安装改用 Homebrew 时，先在克隆的仓库里运行 `make uninstall`，否则 `PATH` 里排在前面的 `copperkey` 会生效（用 `which -a copperkey` 查看）。两种安装读取的是同一批 key。受保护的 key 只信任保存它时用的辅助程序，换另一个来读时 macOS 会先询问。要让 key 信任新的辅助程序，运行 `copperkey edit NAME --unprotect`，再运行 `--protect`。
+从源码安装改用 Homebrew 时，先在克隆的仓库里运行 `make uninstall`，否则 `PATH` 里排在前面的 `copperkey` 会生效（用 `which -a copperkey` 查看）。两种安装读取的是同一批 key。受保护的 key 只信任保存它时用的辅助程序，换另一个来读时 macOS 会先询问。要让 key 信任新的辅助程序，先取消 `COPPERKEY_AUTH`（如果设置过），再运行：
+
+```sh
+copperkey edit NAME --unprotect && copperkey edit NAME --protect
+```
+
+两条命令之间 key 会短暂失去保护，完成后用 `copperkey ls NAME` 确认它带有 `(Touch ID)`。
 
 Copperkey 只支持 macOS。不读值就能列出 key、给单个 key 加 Touch ID，这两件事都依赖 macOS 钥匙串。
 

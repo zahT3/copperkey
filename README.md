@@ -31,7 +31,13 @@ Requires macOS and Python 3.9 or later (the system `python3` works). The Touch I
 To move from a source install to Homebrew, run `make uninstall` in the clone first, or whichever
 `copperkey` comes first on your `PATH` wins (`which -a copperkey` lists them). Both read the same keys.
 Protected keys trust the helper they were saved with, so macOS asks before the other one reads them.
-To make a key trust the new helper, run `copperkey edit NAME --unprotect`, then `--protect`.
+To make a key trust the new helper, unset `COPPERKEY_AUTH` if you set it, and run:
+
+```sh
+copperkey edit NAME --unprotect && copperkey edit NAME --protect
+```
+
+The key is unprotected between the two commands, so check that `copperkey ls NAME` shows `(Touch ID)` afterwards.
 
 Copperkey is macOS only. Listing without reading values, and Touch ID per key, both rest on the macOS Keychain.
 
