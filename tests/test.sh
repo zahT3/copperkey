@@ -30,7 +30,7 @@ export PATH="$T/bin:$PATH"
 echo 'sk-or-v1-abc"def' | "$CK" add OPENROUTER_API_KEY --note "LLM routing" >/dev/null
 [ "$("$CK" get OPENROUTER_API_KEY)" = 'sk-or-v1-abc"def' ] || fail "get returns the stored value"; ok
 "$CK" ls | grep -q '^NAME  *SERVICE  *KEY  *LAST USED  *CREATED  *NOTE$' || fail "ls header"; ok
-"$CK" ls | grep -q '^OPENROUTER_API_KEY  *openrouter  *sk-or-v1-…"def  *just now  *[0-9-]\{10\}  *LLM routing$' \
+"$CK" ls | grep -q '^OPENROUTER_API_KEY  *openrouter  *sk-…"def  *just now  *[0-9-]\{10\}  *LLM routing$' \
   || fail "ls row: $("$CK" ls)"; ok
 "$CK" ls --json | grep -q 'abc"def' && fail "ls --json leaks a value"; ok
 "$CK" ls --json | python3 -c 'import json,sys; k=json.load(sys.stdin)[0]; assert k["service"]=="openrouter" and not k["protected"]' \
@@ -364,7 +364,7 @@ show='echo "$INIT_ONE_KEY $INIT_SAME_KEY $INIT_BOTH_KEY $INIT_PROD_KEY" | tr a-z
 grep -q '^OTHER_KEY$' "$C/shop/.copperkey" || fail "init broke an existing .copperkey"; ok
 [ "$("$CK" get SHOP_INIT_BOTH_KEY)" = shop-both-12345 ] || fail "same variable, another project"; ok
 [ "$("$CK" get ACME_PRODUCTION_INIT_BOTH_KEY)" = prod-both-12345 ] || fail "production key name"; ok
-grep -q 'copperkey INIT_BOTH_KEY=ACME_PRODUCTION_INIT_BOTH_KEY -- CMD' "$C/acme/.env.production" || fail "production comment"; ok
+grep -q 'copperkey .*INIT_ONE_KEY INIT_SAME_KEY INIT_BOTH_KEY=ACME_PRODUCTION_INIT_BOTH_KEY.* INIT_PROD_KEY -- CMD' "$C/acme/.env.production" || fail "production comment"; ok
 grep -q PRODUCTION "$C/acme/.copperkey" && fail "production key in .copperkey"; ok
 
 # MCP servers start through copperkey, and the rest of the config is as it was
@@ -404,6 +404,37 @@ echo "$out" | grep -q 'PRECIOUS_KEY (.*Touch ID' || fail "protected key: $out"; 
 [ -L "$C/late/.env" ] || fail "init replaced a symlink"; ok
 grep -q 'late-1234567890' "$C/late/shared.txt" && fail "init did not follow the symlink"; ok
 [ "$(cat "$C/late/.copperkey")" = 'INIT_ONE_KEY=LATE_ONE_KEY' ] || fail "init repeated a .copperkey line"; ok
+
+# whatever has more than one reading is left as it is, and reported without its value
+R="$T/risky"; mkdir -p "$R/a" "$R/b" "$R/c" "$R/d" "$R/e" "$R/f"
+touch "$T/shared-manifest"; ln -s "$T/shared-manifest" "$R/a/.copperkey"
+echo 'RISK_LINK_KEY=risk-1234567890' > "$R/a/.env"
+cat > "$R/b/.envrc" <<'EOF'
+export RISK_SEMI_KEY=risk-1234567890;PORT=9000
+export RISK_TWICE_KEY=risk-1234567890
+export RISK_TWICE_KEY=risk#1234567890
+if true; then
+  export RISK_BLOCK_KEY=risk-1234567890
+fi
+export MESSAGE="first \"quoted\" line
+RISK_INNER_KEY=risk-1234567890
+last"
+EOF
+printf 'cat <<X\nRISK_HEREDOC_KEY=risk-1234567890\nX\n' > "$R/c/.envrc"
+echo '{"mcpServers": {"a": {"command": "x", "env": {"RISK_DUP_KEY": "risk-1234567890", "RISK_DUP_KEY": "risk-2234567890"}}}}' > "$R/d/.mcp.json"
+echo '{"n": 1e400, "mcpServers": {"a": {"command": "x", "env": {"RISK_INF_KEY": "risk-1234567890"}}}}' > "$R/e/.mcp.json"
+echo 'RISK_PASTED_KEY=risk-1234567890' > "$R/f/.env"; cp "$R/f/.env" "$R/f/.copperkey"
+cp -R "$R" "$T/risky.before"
+out=$(init "$R" --yes)
+diff -r "$R" "$T/risky.before" || fail "init changed something ambiguous"; ok
+[ ! -s "$T/shared-manifest" ] || fail "init wrote through a linked .copperkey"; ok
+"$CK" ls | grep -q RISK_ && fail "init stored an ambiguous value"; ok
+echo "$out" | grep -q '[0-9]234567890' && fail "init printed a value: $out"; ok
+for left in LINK SEMI TWICE BLOCK HEREDOC PASTED; do
+  echo "$out" | grep -q "RISK_${left}_KEY (" || fail "init does not report RISK_${left}_KEY: $out"; ok
+done
+[ "$(echo "$out" | grep -c 'mcp.json: the whole file')" = 2 ] || fail "ambiguous JSON: $out"; ok
+echo 'sk-ant-api03-XYZ' | "$CK" add SHORT_PREFIXED_KEY | grep -q 'api03' && fail "hint shows the whole value"; ok
 HOME="$H" python3 "$ROOT/tests/terminal.py" "$CK" "$T" init || fail "init in a terminal"; ok
 
 echo "ok ($pass checks)"

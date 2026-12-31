@@ -11,6 +11,10 @@ Added
   MCP servers start through `copperkey run`.
 - Install with Homebrew: `brew install zahT3/tap/copperkey`.
 
+Fixed
+
+- The hint of a short value with a long prefix (`sk-ant-api03-…`) could show nearly all of it.
+
 ## [0.2.0] - 2026-12-30
 
 Added

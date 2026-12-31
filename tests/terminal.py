@@ -18,7 +18,7 @@ assert os.environ["COPPERKEY_KEYCHAIN"] == temp + "/test.keychain-db"
 assert all(shutil.which(cmd) == temp + "/bin/" + cmd for cmd in ("pbpaste", "pbcopy"))
 
 
-def run(args, steps, ok=True, stdout=None):
+def run(args, steps, ok=True, stdout=None):  # a step sends text, or calls a function for the text
     pid, fd = pty.fork()
     if not pid:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 88, 0, 0))
@@ -44,7 +44,7 @@ def run(args, steps, ok=True, stdout=None):
                 part += text
             out += part
             if send:
-                os.write(fd, send)
+                os.write(fd, send() if callable(send) else send)
         status = os.waitpid(pid, 0)[1]
         ended = True
         assert (status == 0) == ok, (args, status)
@@ -72,6 +72,22 @@ if sys.argv[3:] == ["init"]:
     assert "private-synthetic" in env.read_text() and not Path(temp, "ask", ".copperkey").exists()
     run(["init", str(env.parent)], [(b"Go ahead? [y/N]", b"y\r")])
     assert "private-synthetic" not in env.read_text() and stored("INIT_ASK_KEY") == b"private-synthetic-0777"
+
+    # A key or a .copperkey file that changes while init waits for the answer: the plaintext stays.
+    def change_key():
+        subprocess.run([ck, "renew", "INIT_ASK_KEY"], input=b"private-synthetic-0778", check=True, stdout=subprocess.DEVNULL)
+        return b"y\r"
+
+    def change_manifest():
+        env.with_name(".copperkey").write_text("INIT_ASK_KEY=PICK_GAMMA_KEY\n")
+        return b"y\r"
+
+    env.write_text("INIT_ASK_KEY=private-synthetic-0777\n")
+    run(["init", str(env.parent)], [(b"Go ahead? [y/N]", change_key)], ok=False)
+    assert "private-synthetic-0777" in env.read_text()
+    env.write_text("INIT_ASK_KEY=private-synthetic-0778\n")
+    run(["init", str(env.parent)], [(b"Go ahead? [y/N]", change_manifest)], ok=False)
+    assert "private-synthetic-0778" in env.read_text()
     print("ok (terminal: init asks once, Enter changes nothing)")
     sys.exit()
 
