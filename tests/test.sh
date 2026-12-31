@@ -477,6 +477,17 @@ init "$W" --yes >/dev/null
 [ "$(grep -c 'Run: copperkey TWICE_API_KEY=TWICE_PRODUCTION_TWICE_API_KEY TWICE_DB_PASSWORD -- CMD$' "$W/.env.production")" = 2 ] \
   || fail "second run: $(cat "$W/.env.production")"; ok
 
+# a key left in a mode's file is not replaced by the development key of the same name
+L="$T/left"; mkdir -p "$L"
+echo 'LEFT_API_KEY=devel-1234567890' > "$L/.env"
+printf '%s\n' 'LEFT_API_KEY=produ-12345$67890' 'LEFT_DB_PASSWORD=dbpas-1234567890' > "$L/.env.production"
+printf '%s\n' 'LEFT_API_KEY=stage-1234567890' > "$L/.env.staging"
+printf '%s\n' 'LEFT_API_KEY=local-12345$67890' > "$L/.env.staging.local"
+init "$L" --yes >/dev/null
+grep -qxF 'LEFT_API_KEY=produ-12345$67890' "$L/.env.production" || fail "changed a value it cannot move"; ok
+grep -q 'Run: copperkey LEFT_DB_PASSWORD -- CMD$' "$L/.env.production" || fail "development key in a production command: $(cat "$L/.env.production")"; ok
+grep -q 'Run: copperkey LEFT_API_KEY=LEFT_STAGING_LEFT_API_KEY -- CMD$' "$L/.env.staging" || fail "command without names: $(cat "$L/.env.staging")"; ok
+
 # a name an MCP server already asks for is not given to another project's value
 mkdir -p "$W/mcp" "$W/store"
 echo '{"mcpServers": {"a": {"command": "copperkey", "args": ["run", "X_KEY=TWICE_MCP_KEY", "--", "x"]}}}' > "$W/mcp/.mcp.json"

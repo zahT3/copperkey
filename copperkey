@@ -1483,7 +1483,12 @@ def cmd_init(args):
             env, first = dict(base), m.path[:-len(".local")] if m.path.endswith(".local") else m.path
             for path in (first, first + ".local"):  # .env.production.local wins over .env.production
                 env.update(files.earlier.get(path, {}).values())
-                env.update((o.var, o.name) for o in moves if o.path == path)
+                moved = {o.var: o.name for o in moves if o.path == path}
+                for place, var in files.values:  # still set in this file: another file's key must not win
+                    if place == path and var not in moved:
+                        env.pop(var, None)
+                env.update(moved)
+            env = env or {m.var: m.name}  # without names, the command would read .copperkey
             m.run = " ".join(["copperkey"] + [v if v == n else f"{v}={n}" for v, n in env.items()
                                               if NAME_RE.match(v) and NAME_RE.match(n) and n not in secrets])
     edits = {}  # real path: moves
