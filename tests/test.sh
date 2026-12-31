@@ -393,20 +393,18 @@ cp -R "$C" "$T/code.after"
 init "$C" --yes | grep -q 'No plaintext keys to move' || fail "init twice"; ok
 diff -r "$C" "$T/code.after" || fail "a second init changed files"; ok
 
-# a protected key is never read without a person there; .copperkey names win; links are not followed
-mkdir -p "$C/late/sub"
+# a protected key is never read without a person there; .copperkey names win
+mkdir -p "$C/late"
 printf 'INIT_ONE_KEY=late-1234567890 # why\nPRECIOUS_KEY=precious-1234567890\n' > "$C/late/.env"
-ln -s ../.env "$C/late/sub/.env"
 echo 'INIT_ONE_KEY=LATE_ONE_KEY' > "$C/late/.copperkey"
 out=$(init "$C/late" --yes)
 echo "$out" | grep -q 'PRECIOUS_KEY (.*Touch ID' || fail "protected key: $out"; ok
 [ "$("$CK" get LATE_ONE_KEY)" = late-1234567890 ] || fail "name from .copperkey"; ok
-[ -L "$C/late/sub/.env" ] && [ ! -e "$C/late/sub/.copperkey" ] || fail "init followed a link"; ok
 [ "$(head -1 "$C/late/.env")" = '# INIT_ONE_KEY is in the keychain. Run: copperkey -- CMD # why' ] || fail "comment kept: $(cat "$C/late/.env")"; ok
 [ "$(cat "$C/late/.copperkey")" = 'INIT_ONE_KEY=LATE_ONE_KEY' ] || fail "init repeated a .copperkey line"; ok
 
 # whatever has more than one reading is left as it is, and reported without its value
-R="$T/risky"; mkdir -p "$R/a" "$R/b" "$R/c" "$R/d" "$R/e" "$R/f" "$R/g" "$R/h/app" "$R/i"
+R="$T/risky"; mkdir -p "$R/a" "$R/b" "$R/c" "$R/d" "$R/e" "$R/f" "$R/g" "$R/h" "$R/i" "$R/j" "$R/k" "$R/l"
 touch "$T/shared-manifest"; ln -s "$T/shared-manifest" "$R/a/.copperkey"
 echo 'RISK_LINK_KEY=risk-1234567890' > "$R/a/.env"
 cat > "$R/b/.envrc" <<'EOF'
@@ -434,6 +432,14 @@ MESSAGE="one ""two \"x\" y
 RISK_QUOTE_KEY=risk-1234567890
 END=z"
 EOF
+echo 'RISK_SOURCE_KEY=risk-1234567890' > "$R/j/.env"; ln -s ../j/.env "$R/k/.env"
+printf 'if true; then\nexport RISK_SCRIPT_KEY=risk-1234567890\nfi\n' | tee "$R/j/.env.sh" > "$R/j/.env.setup"
+printf 'RISK_CR_KEY=risk-1234567890\r' > "$R/k/.env.cr"
+echo 'RISK_HARD_KEY=risk-1234567890' > "$R/l/.env"; touch "$R/l/.copperkey"; ln "$R/l/.copperkey" "$T/hard-manifest"
+cat > "$R/l/.env.quotes" <<'EOF'
+RISK_EARLY_KEY=risk-1234567890
+export COLOR="blue" RISK_EARLY_KEY=risk-2234567890
+EOF
 echo 'RISK_UPPER_KEY=RISKVALUE1234567890' > "$R/h/.env"; cp "$R/h/.env" "$R/h/.copperkey"
 echo 'RISK_PASTED_KEY=risk-1234567890' > "$R/f/.env"; cp "$R/f/.env" "$R/f/.copperkey"
 cp -R "$R" "$T/risky.before"
@@ -442,7 +448,7 @@ diff -r "$R" "$T/risky.before" || fail "init changed something ambiguous"; ok
 [ ! -s "$T/shared-manifest" ] || fail "init wrote through a linked .copperkey"; ok
 "$CK" ls | grep -q RISK_ && fail "init stored an ambiguous value"; ok
 echo "$out" | grep -q '[0-9]234567890' && fail "init printed a value: $out"; ok
-for left in LINK SEMI TWICE BLOCK HEREDOC PASTED TARGET NOTE COMMENT BRACE PAIR UPPER; do
+for left in LINK SEMI TWICE BLOCK HEREDOC PASTED TARGET NOTE COMMENT BRACE PAIR UPPER SOURCE SCRIPT HARD EARLY; do
   echo "$out" | grep -q "RISK_${left}_KEY (" || fail "init does not report RISK_${left}_KEY: $out"; ok
 done
 echo "$out" | grep -q 'RISK_QUOTE_KEY\|RISK_INNER_KEY' && fail "init read inside a quoted value: $out"; ok
@@ -459,6 +465,26 @@ init "$N" --yes >/dev/null
 [ "$(cd "$N" && "$CK" --no-mask -- sh -c 'echo $NAMES_PAY_TOKEN')" = parent-1234567890 ] || fail "parent project's key"; ok
 grep -q 'copperkey NAMES_API_KEY=NAMES_PAY_TOKEN NAMES_PROD_KEY NAMES_LOCAL_KEY -- CMD' "$N/app/prod/.env.production" \
   || fail "command for a mode: $(cat "$N/app/prod/.env.production")"; ok
+# a second run knows what the first one moved, so a production command never falls back to a development key
+W="$T/twice"; mkdir -p "$W/sub"
+echo 'TWICE_API_KEY=devel-1234567890' > "$W/.env"
+echo 'TWICE_API_KEY=produ-1234567890' > "$W/.env.production"
+echo 'TWICE_SUB_KEY=subpr-1234567890' > "$W/sub/.env.production"
+init "$W" --yes >/dev/null
+grep -q 'copperkey TWICE_API_KEY=TWICE_TWICE_API_KEY TWICE_SUB_KEY -- CMD' "$W/sub/.env.production" || fail "inherited names: $(cat "$W/sub/.env.production")"; ok
+echo 'TWICE_DB_PASSWORD=pass-1234567890' >> "$W/.env.production"
+init "$W" --yes >/dev/null
+[ "$(grep -c 'Run: copperkey TWICE_API_KEY=TWICE_PRODUCTION_TWICE_API_KEY TWICE_DB_PASSWORD -- CMD$' "$W/.env.production")" = 2 ] \
+  || fail "second run: $(cat "$W/.env.production")"; ok
+
+# a name an MCP server already asks for is not given to another project's value
+mkdir -p "$W/mcp" "$W/store"
+echo '{"mcpServers": {"a": {"command": "copperkey", "args": ["run", "X_KEY=TWICE_MCP_KEY", "--", "x"]}}}' > "$W/mcp/.mcp.json"
+echo 'TWICE_MCP_KEY=store-1234567890' > "$W/store/.env.production"
+init "$W" --yes >/dev/null
+"$CK" get TWICE_MCP_KEY >/dev/null 2>&1 && fail "init took a name an MCP server asks for"; ok
+[ "$("$CK" get STORE_PRODUCTION_TWICE_MCP_KEY)" = store-1234567890 ] || fail "name next to an MCP server"; ok
+echo 'sk-ant-api03-XY' | "$CK" add SHORTER_PREFIXED_KEY | grep -q 'XY' && fail "hint of a very short key"; ok
 echo 'sk-ant-api03-ABCD' | "$CK" add SHORT_PREFIXED_KEY | grep -q 'CD' && fail "hint shows the private part"; ok
 echo 'sk-ant-api03-XYZ' | "$CK" add SHORT_PREFIXED_KEY --force | grep -q 'YZ' && fail "hint shows the whole value"; ok
 HOME="$H" python3 "$ROOT/tests/terminal.py" "$CK" "$T" init || fail "init in a terminal"; ok
