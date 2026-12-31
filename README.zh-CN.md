@@ -99,7 +99,7 @@ Copperkey 的用处是让 key 远离容易泄漏的地方：`.env` 文件、shel
 
 ### 限制
 
-- `init` 不修改 TOML（Codex）、带注释的 JSON、写在 MCP 服务的 `args`、`headers` 或网址里的 key，也不修改 `~/.zshrc` 这类 shell 文件。除了它不读取的 shell 文件，发现的都会列出来。
+- `init` 不修改 TOML（Codex）、带注释的 JSON、写在 MCP 服务的 `args`、`headers` 或网址里的 key，也不修改 shell 脚本。发现的都会列出来，包括 `.envrc` 里的，但不会检查 `~/.zshrc` 这类文件。
 - `init` 清理不了 git 历史和备份。曾经提交或分享过的 key 请换新。
 - 少于 8 个字符的值不打码，否则会误伤普通输出。
 - 打码只替换原样出现的值。程序把 key 编码（base64、URL 转义）或拆开后再打印，打码就不起作用。

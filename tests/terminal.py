@@ -88,6 +88,14 @@ if sys.argv[3:] == ["init"]:
     env.write_text("INIT_ASK_KEY=private-synthetic-0778\n")
     run(["init", str(env.parent)], [(b"Go ahead? [y/N]", change_manifest)], ok=False)
     assert "private-synthetic-0778" in env.read_text()
+
+    def change_source():
+        env.write_text("INIT_ASK_KEY=private-synthetic-0779\n")
+        return b"y\r"
+
+    env.with_name(".copperkey").unlink()
+    run(["init", str(env.parent)], [(b"Go ahead? [y/N]", change_source)], ok=False)
+    assert "private-synthetic-0779" in env.read_text() and not env.with_name(".copperkey").exists()
     print("ok (terminal: init asks once, Enter changes nothing)")
     sys.exit()
 

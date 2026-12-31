@@ -398,9 +398,8 @@ def hint(value):
     if len(value) < 16:
         return "…" + value[-2:]
     prefix = next((p for p, _ in PREFIXES if value.startswith(p)), value[:3])
-    if len(value) - len(prefix) - 4 < 8:  # a long prefix must not leave next to nothing hidden
-        prefix = value[:3]
-    return f"{prefix}…{value[-4:]}"
+    private = len(value) - len(prefix)  # the prefix is public, so the end must stay a small part of the rest
+    return f"{prefix}…{value[-4:] if private >= 12 else value[-2:] if private >= 6 else ''}"
 
 
 def guess_service(name="", value=""):
@@ -1042,7 +1041,7 @@ def cmd_scan(args):
 
 ENV_LINE_RE = re.compile(r"^(\ufeff?)\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 # Only values that every .env reader and the shell agree on. Anything else is reported, not moved.
-ENV_VALUE_RE = re.compile(r"""^(?:'([^'\\]*)'|"([^"\\$`]*)"|([^\s'"#\\$`;&|<>()]+))(?:\s+#.*)?$""")
+ENV_VALUE_RE = re.compile(r"""^(?:'([^'\\]*)'|"([^"\\$`]*)"|([^\s'"#\\$`;&|<>(){}]+))(\s+#.*)?$""")
 QUOTED_RE = {'"': re.compile(r'(?:\\.|[^"\\])*"', re.S), "'": re.compile(r"[^']*'"), "`": re.compile(r"[^`]*`")}
 # Files every run of a project reads. Others, like .env.production, belong to one mode and must not
 # reach .copperkey, or a development run would get production keys.
@@ -1077,6 +1076,7 @@ class Files:
     def __init__(self):
         self.data, self.docs, self.moves, self.left = {}, {}, [], []
         self.values = {}  # place: every value a variable is given there, moved or not
+        self.linked, self.reserved = set(), set()  # .copperkey files others link to; key names they mention
 
     def leave(self, path, what, why):
         self.left.append((path, what, why))
@@ -1099,20 +1099,22 @@ class Files:
         except UnicodeDecodeError:
             self.leave(path, "the whole file", "it is not UTF-8")
             return
+        if re.search(r"\r(?!\n|\Z)", text):
+            self.leave(path, "the whole file", "it has unusual line endings")
+            return
         self.data[os.path.realpath(path)] = data
         folder, fn = os.path.split(path)
         project = fix_name(os.path.basename(folder)) or "PROJECT"
         if fn not in ENV_SHARED:
             project += "_" + re.sub(r"[^A-Z0-9]+", "_", fn[len(".env"):].upper()).strip("_")
         lines, i = text.split("\n"), 0
-        # .envrc is a script. In a here-document or a longer string, what looks like an assignment may not be one.
-        script = fn == ".envrc" and ("<<" in text or any(
-            line.count(q) % 2 for line in lines if not ENV_LINE_RE.match(line) and not line.lstrip().startswith("#")
-            for q in "\"'`"))
         while i < len(lines):
             m = ENV_LINE_RE.match(lines[i])
             at, i = i, i + 1
             if not m:
+                old = ENV_LINE_RE.match(re.sub(r"^\s*#+", "", lines[at]))
+                if old and plaintext_secret(old.group(2), old.group(3).strip("\"'")):
+                    self.leave(path, old.group(2), "it is in a comment")
                 continue
             var, raw = m.group(2), m.group(3)
             quoted = QUOTED_RE.get(raw[:1])
@@ -1126,16 +1128,27 @@ class Files:
                 if not quoted.match(rest):
                     self.leave(path, f"everything after {var}", "its quote is never closed")
                 continue
+            if quoted and not re.match(r"\s*(#.*)?$", raw[1 + quoted.match(raw[1:]).end():]):
+                self.assign(path, var, raw)
+                self.leave(path, f"{var} and everything after it", "its quotes are ambiguous")
+                break
             v = ENV_VALUE_RE.match(raw)
             value = next(g for g in v.groups() if g is not None) if v else None
+            note = v.group(4) or "" if v else ""
+            for other in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)=", "" if v else raw):  # export A=1 B=2
+                self.assign(path, other, raw)
             move = Move(path, var, value, project, line=at)
             self.assign(path, var, raw if value is None else value)
             if not plaintext_secret(var, raw.strip("\"'") if value is None else value):
                 continue
             if value is None:
                 self.leave(path, var, "programs may read this value differently (spaces, #, $, \\ or shell syntax)")
-            elif script or fn == ".envrc" and lines[at][:1].isspace() or at and lines[at - 1].endswith("\\"):
-                self.leave(path, var, "it is part of a longer shell script")
+            elif fn == ".envrc":  # any line may depend on the ones around it
+                self.leave(path, var, "init does not edit shell scripts")
+            elif os.path.islink(path):
+                self.leave(path, var, f"the file is a link to {short(os.path.realpath(path))}")
+            elif "=" in note or value in note:
+                self.leave(path, var, "the comment after it may hold another value")
             elif re.search(r"\$\{?" + var + r"\b", text):
                 self.leave(path, var, "another line in the file uses it")
             elif self.movable(move):
@@ -1159,6 +1172,7 @@ class Files:
                            "a name given twice, or is not plain JSON")
             return
         real = os.path.realpath(path)
+        link = real != path and path not in map(os.path.expanduser, MCP_HOME) and os.path.islink(path)
         self.data[real], self.docs[real] = data, doc
         for name, server in mcp_servers(doc, os.path.basename(path) == "mcp.json"):
             env = server.get("env")
@@ -1167,6 +1181,8 @@ class Files:
                     continue
                 if "$" in value:
                     self.leave(path, f"{name}: {var}", "the value may refer to another variable")
+                elif link:
+                    self.leave(path, f"{name}: {var}", f"the file is a link to {short(real)}")
                 elif not isinstance(server.get("command"), str) or not isinstance(server.get("args", []), list):
                     self.leave(path, f"{name}: {var}", "the server has no command to run through Copperkey")
                 else:
@@ -1240,6 +1256,10 @@ def find_plaintext(root):
     for path, fn, data in walk(root):
         if (fn.startswith(".env") or fn == ".envrc") and not fn.endswith((".example", ".sample", ".template")):
             files.read_env(path, data)
+        elif fn == MANIFEST:
+            if os.path.islink(path):
+                files.linked.add(os.path.realpath(path))
+            files.reserved.update(name or var for var, name in manifest_pairs(data))
         elif fn in MCP_FILES or path.endswith("/.gemini/settings.json"):
             seen.add(os.path.realpath(path))
             files.read_mcp(path, data)
@@ -1262,6 +1282,12 @@ def find_plaintext(root):
     return files
 
 
+def manifest_pairs(data):
+    """(variable, key name or "") for each line of a .copperkey file."""
+    lines = (line.split("#", 1)[0].strip() for line in data.decode("utf-8", "replace").splitlines())
+    return [line.partition("=")[::2] for line in lines if line]
+
+
 def read_or_none(path):
     try:
         with open(path, "rb") as f:
@@ -1277,13 +1303,12 @@ def name_moves(files, kc, keys):
     contents, fixed, moves = {}, {}, []
     for m in files.moves:
         path = m.manifest
-        if os.path.islink(path):
-            files.leave(m.path, m.var, f"the {MANIFEST} there is a link, and may serve other projects")
+        if m.shared and (os.path.islink(path) or os.path.realpath(path) in files.linked):
+            files.leave(m.path, m.var, f"the {MANIFEST} there is linked to other projects")
             continue
         if path not in contents:
             contents[path] = read_or_none(path)
-            pairs = (spec.partition("=") for spec in read_manifest(path)) if contents[path] is not None else ()
-            fixed[path] = {var: name or var for var, _, name in pairs}
+            fixed[path] = {var: name or var for var, name in manifest_pairs(contents[path] or b"")}
         moves.append(m)
     files.moves = moves
     given = lambda m: fixed[m.manifest].get(m.var) if m.shared else None
@@ -1304,10 +1329,18 @@ def name_moves(files, kc, keys):
         return known.get(name)
 
     files.moves = []
+    plain = {m.value for m in moves}
+    wanted = {}  # names that .copperkey files ask for: the values they would get
     for m in moves:
         if given(m):
-            if not NAME_RE.match(given(m)):  # it could be a pasted value: never print it
+            wanted.setdefault(given(m), set()).add(m.value)
+    for m in sorted(moves, key=lambda m: not given(m)):  # those names first, so no other key takes them
+        if given(m):
+            if not NAME_RE.match(given(m)) or given(m) in plain:  # it could be a pasted value: never print it
                 files.leave(m.path, m.var, f"the {MANIFEST} there does not give it a valid key name")
+                continue
+            if value_of(given(m)) is None and len(wanted[given(m)]) > 1:
+                files.leave(m.path, m.var, f"{MANIFEST} files give {given(m)} to projects with different values")
                 continue
             if value_of(given(m)) not in (None, m.value):
                 files.leave(m.path, m.var, f"{MANIFEST} there gives it {given(m)}, which has another value")
@@ -1319,7 +1352,7 @@ def name_moves(files, kc, keys):
             m.name = next((n for n in (m.var, long) if value_of(n) == m.value), "")
             if not m.name:
                 m.name, n = m.var if shared else long, 1
-                while value_of(m.name) not in (None, m.value):
+                while value_of(m.name) not in (None, m.value) or (value_of(m.name) is None and m.name in files.reserved):
                     m.name, n = long if n == 1 else f"{long}_{n}", n + 1
         known[m.name] = m.value
         files.moves.append(m)
@@ -1350,8 +1383,10 @@ def without_env_lines(data, moves):
     lines = data.decode().split("\n")
     for m in moves:
         old = lines[m.line]
+        note = ENV_VALUE_RE.match(ENV_LINE_RE.match(old).group(3)).group(4) or ""
         lines[m.line] = (("\ufeff" if old.startswith("\ufeff") else "")
-                         + f"# {m.var} is in the keychain. Run: {m.run} -- CMD" + ("\r" if old.endswith("\r") else ""))
+                         + f"# {m.var} is in the keychain. Run: {m.run} -- CMD{note}"
+                         + ("\r" if old.endswith("\r") else ""))
     return "\n".join(lines)
 
 
@@ -1391,9 +1426,16 @@ def cmd_init(args):
             named[m.manifest][m.var] = m.name
     for m in moves:
         if not m.shared and m.server is None:  # names on the command line replace .copperkey, so give them all
-            env = {**named[m.manifest], **{o.var: o.name for o in moves if o.path == m.path}}
-            m.run = " ".join(["copperkey"] + [v if v == n else f"{v}={n}" for v, n in env.items()
-                                              if NAME_RE.match(v) and NAME_RE.match(n)])
+            base = named[m.manifest]
+            if not base:
+                above = find_manifest(os.path.dirname(m.path))
+                base = {v: n or v for v, n in manifest_pairs(read_or_none(above) or b"")} if above else {}
+            mode = lambda p: p[:-len(".local")] if p.endswith(".local") else p
+            same = sorted((o for o in moves if o.server is None and mode(o.path) == mode(m.path)),
+                          key=lambda o: len(o.path))  # .env.production.local wins over .env.production
+            env = {**base, **{o.var: o.name for o in same}}
+            m.run = " ".join(["copperkey"] + [v if v == n else f"{v}={n}" for v, n in env.items() if NAME_RE.match(v)
+                                              and NAME_RE.match(n) and n not in {o.value for o in moves}])
     edits = {}  # real path: moves
     for m in moves:
         same = edits.setdefault(os.path.realpath(m.path), [])
@@ -1439,6 +1481,8 @@ def cmd_init(args):
     stored = kc.read(list(found.values()), "Check keys before removing plaintext copies")
     if any(stored.get(m.name) != m.value for m in moves):
         die("the keychain does not hold every value as planned. No file was changed. Run init again")
+    if any(read_or_none(path) != files.data[path] for path in edits):
+        die("a file with a key changed in the meantime. No file was changed. Run init again")
     if any(read_or_none(path) != content or os.path.islink(path) for path, content in contents.items()):
         die(f"a {MANIFEST} file changed in the meantime. No file was changed. Run init again")
 

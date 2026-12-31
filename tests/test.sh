@@ -30,7 +30,7 @@ export PATH="$T/bin:$PATH"
 echo 'sk-or-v1-abc"def' | "$CK" add OPENROUTER_API_KEY --note "LLM routing" >/dev/null
 [ "$("$CK" get OPENROUTER_API_KEY)" = 'sk-or-v1-abc"def' ] || fail "get returns the stored value"; ok
 "$CK" ls | grep -q '^NAME  *SERVICE  *KEY  *LAST USED  *CREATED  *NOTE$' || fail "ls header"; ok
-"$CK" ls | grep -q '^OPENROUTER_API_KEY  *openrouter  *sk-…"def  *just now  *[0-9-]\{10\}  *LLM routing$' \
+"$CK" ls | grep -q '^OPENROUTER_API_KEY  *openrouter  *sk-or-v1-…ef  *just now  *[0-9-]\{10\}  *LLM routing$' \
   || fail "ls row: $("$CK" ls)"; ok
 "$CK" ls --json | grep -q 'abc"def' && fail "ls --json leaks a value"; ok
 "$CK" ls --json | python3 -c 'import json,sys; k=json.load(sys.stdin)[0]; assert k["service"]=="openrouter" and not k["protected"]' \
@@ -348,7 +348,7 @@ echo "$out" | grep -q "$values" && fail "init printed a value: $out"; ok
 grep -r "one-1234567890\|same-1234567890\|both-12345\|prod-only\|mcp-1234567890\|home-1234567890\|not-the-stored" "$C" "$H" \
   && fail "init left plaintext it had moved"; ok
 [ "$(sed -n 2p "$C/acme/.env")" = PORT=3000 ] || fail "init changed another line"; ok
-[ "$(sed -n 3p "$C/acme/.env")" = '# INIT_ONE_KEY is in the keychain. Run: copperkey -- CMD' ] || fail "comment: $(cat "$C/acme/.env")"; ok
+[ "$(sed -n 3p "$C/acme/.env")" = '# INIT_ONE_KEY is in the keychain. Run: copperkey -- CMD  # main key' ] || fail "comment: $(cat "$C/acme/.env")"; ok
 [ "$(wc -l < "$C/acme/.env")" -eq "$(wc -l < "$T/code.before/acme/.env")" ] || fail "init changed the line count"; ok
 python3 -c 'import os,sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$C/acme/.env" || fail "init changed permissions"; ok
 python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert d.count(b"\r\n")==2 and d.endswith(b"\nLAST=1"), d' "$C/shop/.env" \
@@ -393,20 +393,20 @@ cp -R "$C" "$T/code.after"
 init "$C" --yes | grep -q 'No plaintext keys to move' || fail "init twice"; ok
 diff -r "$C" "$T/code.after" || fail "a second init changed files"; ok
 
-# a protected key is never read without a person there; .copperkey names win; symlinks survive
+# a protected key is never read without a person there; .copperkey names win; links are not followed
 mkdir -p "$C/late/sub"
-printf 'INIT_ONE_KEY=late-1234567890\nPRECIOUS_KEY=precious-1234567890\n' > "$C/late/shared.txt"
-ln -s ../late/shared.txt "$C/late/.env"
+printf 'INIT_ONE_KEY=late-1234567890 # why\nPRECIOUS_KEY=precious-1234567890\n' > "$C/late/.env"
+ln -s ../.env "$C/late/sub/.env"
 echo 'INIT_ONE_KEY=LATE_ONE_KEY' > "$C/late/.copperkey"
 out=$(init "$C/late" --yes)
 echo "$out" | grep -q 'PRECIOUS_KEY (.*Touch ID' || fail "protected key: $out"; ok
 [ "$("$CK" get LATE_ONE_KEY)" = late-1234567890 ] || fail "name from .copperkey"; ok
-[ -L "$C/late/.env" ] || fail "init replaced a symlink"; ok
-grep -q 'late-1234567890' "$C/late/shared.txt" && fail "init did not follow the symlink"; ok
+[ -L "$C/late/sub/.env" ] && [ ! -e "$C/late/sub/.copperkey" ] || fail "init followed a link"; ok
+[ "$(head -1 "$C/late/.env")" = '# INIT_ONE_KEY is in the keychain. Run: copperkey -- CMD # why' ] || fail "comment kept: $(cat "$C/late/.env")"; ok
 [ "$(cat "$C/late/.copperkey")" = 'INIT_ONE_KEY=LATE_ONE_KEY' ] || fail "init repeated a .copperkey line"; ok
 
 # whatever has more than one reading is left as it is, and reported without its value
-R="$T/risky"; mkdir -p "$R/a" "$R/b" "$R/c" "$R/d" "$R/e" "$R/f"
+R="$T/risky"; mkdir -p "$R/a" "$R/b" "$R/c" "$R/d" "$R/e" "$R/f" "$R/g" "$R/h/app" "$R/i"
 touch "$T/shared-manifest"; ln -s "$T/shared-manifest" "$R/a/.copperkey"
 echo 'RISK_LINK_KEY=risk-1234567890' > "$R/a/.env"
 cat > "$R/b/.envrc" <<'EOF'
@@ -423,6 +423,18 @@ EOF
 printf 'cat <<X\nRISK_HEREDOC_KEY=risk-1234567890\nX\n' > "$R/c/.envrc"
 echo '{"mcpServers": {"a": {"command": "x", "env": {"RISK_DUP_KEY": "risk-1234567890", "RISK_DUP_KEY": "risk-2234567890"}}}}' > "$R/d/.mcp.json"
 echo '{"n": 1e400, "mcpServers": {"a": {"command": "x", "env": {"RISK_INF_KEY": "risk-1234567890"}}}}' > "$R/e/.mcp.json"
+echo 'RISK_TARGET_KEY=risk-1234567890' > "$R/g/.env"; touch "$R/g/.copperkey"; ln -s ../g/.copperkey "$R/i/.copperkey"
+cat > "$R/i/.env" <<'EOF'
+RISK_NOTE_KEY=risk-1234567890 # was RISK_NOTE_KEY=risk-2234567890
+#RISK_COMMENT_KEY=risk-1234567890
+RISK_BRACE_KEY=risk{1,2}234567890
+export RISK_PAIR_KEY=risk-1234567890
+export OTHER=ok RISK_PAIR_KEY=risk-2234567890
+MESSAGE="one ""two \"x\" y
+RISK_QUOTE_KEY=risk-1234567890
+END=z"
+EOF
+echo 'RISK_UPPER_KEY=RISKVALUE1234567890' > "$R/h/.env"; cp "$R/h/.env" "$R/h/.copperkey"
 echo 'RISK_PASTED_KEY=risk-1234567890' > "$R/f/.env"; cp "$R/f/.env" "$R/f/.copperkey"
 cp -R "$R" "$T/risky.before"
 out=$(init "$R" --yes)
@@ -430,11 +442,25 @@ diff -r "$R" "$T/risky.before" || fail "init changed something ambiguous"; ok
 [ ! -s "$T/shared-manifest" ] || fail "init wrote through a linked .copperkey"; ok
 "$CK" ls | grep -q RISK_ && fail "init stored an ambiguous value"; ok
 echo "$out" | grep -q '[0-9]234567890' && fail "init printed a value: $out"; ok
-for left in LINK SEMI TWICE BLOCK HEREDOC PASTED; do
+for left in LINK SEMI TWICE BLOCK HEREDOC PASTED TARGET NOTE COMMENT BRACE PAIR UPPER; do
   echo "$out" | grep -q "RISK_${left}_KEY (" || fail "init does not report RISK_${left}_KEY: $out"; ok
 done
+echo "$out" | grep -q 'RISK_QUOTE_KEY\|RISK_INNER_KEY' && fail "init read inside a quoted value: $out"; ok
 [ "$(echo "$out" | grep -c 'mcp.json: the whole file')" = 2 ] || fail "ambiguous JSON: $out"; ok
-echo 'sk-ant-api03-XYZ' | "$CK" add SHORT_PREFIXED_KEY | grep -q 'api03' && fail "hint shows the whole value"; ok
+# a name another project's .copperkey asks for is not given to someone else's value
+N="$T/names"; mkdir -p "$N/app/prod"
+echo 'NAMES_PAY_TOKEN=parent-1234567890' > "$N/.env"
+echo 'NAMES_API_KEY=child-1234567890' > "$N/app/.env"
+echo 'NAMES_API_KEY=NAMES_PAY_TOKEN' > "$N/app/.copperkey"
+echo 'NAMES_PROD_KEY=prodn-1234567890' > "$N/app/prod/.env.production"
+echo 'NAMES_LOCAL_KEY=local-1234567890' > "$N/app/prod/.env.production.local"
+init "$N" --yes >/dev/null
+[ "$("$CK" get NAMES_PAY_TOKEN)" = child-1234567890 ] || fail "a .copperkey name went to another project's value"; ok
+[ "$(cd "$N" && "$CK" --no-mask -- sh -c 'echo $NAMES_PAY_TOKEN')" = parent-1234567890 ] || fail "parent project's key"; ok
+grep -q 'copperkey NAMES_API_KEY=NAMES_PAY_TOKEN NAMES_PROD_KEY NAMES_LOCAL_KEY -- CMD' "$N/app/prod/.env.production" \
+  || fail "command for a mode: $(cat "$N/app/prod/.env.production")"; ok
+echo 'sk-ant-api03-ABCD' | "$CK" add SHORT_PREFIXED_KEY | grep -q 'CD' && fail "hint shows the private part"; ok
+echo 'sk-ant-api03-XYZ' | "$CK" add SHORT_PREFIXED_KEY --force | grep -q 'YZ' && fail "hint shows the whole value"; ok
 HOME="$H" python3 "$ROOT/tests/terminal.py" "$CK" "$T" init || fail "init in a terminal"; ok
 
 echo "ok ($pass checks)"

@@ -114,7 +114,7 @@ To keep a key from the agent entirely, put it behind a credential-injecting prox
 
 ### Limits
 
-- `init` does not edit TOML (Codex), JSON with comments, keys in an MCP server's `args`, `headers` or URL, or shell files like `~/.zshrc`. It lists the ones it finds, except in shell files, which it does not read.
+- `init` does not edit TOML (Codex), JSON with comments, keys in an MCP server's `args`, `headers` or URL, or shell scripts. It lists the ones it finds, including in `.envrc`, but does not look in files like `~/.zshrc`.
 - `init` cannot clean git history or backups. Replace keys that were ever committed or shared.
 - Values shorter than 8 characters are not masked: replacing them would garble ordinary output.
 - Masking replaces the exact value. A program that prints a key encoded (base64, URL-escaped) or cut into pieces gets past it.
