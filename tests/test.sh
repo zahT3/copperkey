@@ -307,10 +307,10 @@ printf '{"n": 1, "projects": {"/p": {"mcpServers": {"home": {"command": "sh", "a
 printf '[mcp_servers.a]\nenv = { INIT_TOML_KEY = "toml-1234567890" }\nenv_key = "OPENAI_API_KEY"\n' > "$H/.codex/config.toml"
 values='one-123\|same-123\|both-12345\|lower-123\|hash-12345\|used-123\|prod-only\|first-123\|second-123\|mcp-123\|remote-123\|jsonc-123\|home-123\|toml-123\|not-the-stored'
 
-# without --yes a script only gets the plan
+# without --yes a script only gets the plan. (security itself creates Library in a new home folder.)
 cp -R "$C" "$T/code.before"; cp -R "$H" "$T/home.before"
 out=$(init "$C")
-diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init preview changed a file"; ok
+diff -r "$C" "$T/code.before" && diff -r -x Library "$H" "$T/home.before" || fail "init preview changed a file"; ok
 "$CK" ls | grep -q INIT_ && fail "init preview stored a key"; ok
 echo "$out" | grep -q "$values" && fail "init printed a value: $out"; ok
 for left in 'lower_api_key (.*upper-case' 'INIT_ODD_KEY (' 'INIT_USED_TOKEN (another line' 'INIT_MULTI_KEY (.*lines' \
@@ -337,10 +337,10 @@ exit \$code
 EOF
 chmod +x "$T/nowrite/security" "$T/garble/security"
 (PATH="$T/nowrite:$PATH" init "$C" --yes >/dev/null 2>&1) && fail "init after a failed save"; ok
-diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init changed a file after a failed save"; ok
+diff -r "$C" "$T/code.before" && diff -r -x Library "$H" "$T/home.before" || fail "init changed a file after a failed save"; ok
 err=$(PATH="$T/garble:$PATH" init "$C" --yes 2>&1 >/dev/null) && fail "init trusted a wrong value"; ok
 echo "$err" | grep -q 'No file was changed' || fail "wrong value message: $err"; ok
-diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init changed a file it could not verify"; ok
+diff -r "$C" "$T/code.before" && diff -r -x Library "$H" "$T/home.before" || fail "init changed a file it could not verify"; ok
 
 # the real run picks up the keys the failed ones stored
 out=$(init "$C" --yes)
