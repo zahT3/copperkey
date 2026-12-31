@@ -6,7 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 Added
 
+- `init` moves plaintext keys out of `.env` files and MCP server configs in one go: it shows the plan, asks
+  once, stores and checks every key, and only then edits the files. Projects get a `.copperkey` file, and
+  MCP servers start through `copperkey run`.
 - Install with Homebrew: `brew install zahT3/tap/copperkey`.
+
+Fixed
+
+- The hint of a short value with a long prefix (`sk-ant-api03-…`) could show nearly all of it.
 
 ## [0.2.0] - 2026-12-30
 

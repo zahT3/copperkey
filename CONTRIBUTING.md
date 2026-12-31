@@ -19,6 +19,8 @@ login keychain or the real clipboard, and a change must keep it that way.
 - A key value may exist in three places: the keychain item, `security`'s stdin, and the child's
   environment. A change that puts one anywhere else (argv, a file, a log, an error message) needs a
   reason in the pull request, and a test.
+- `init` is the one command that edits a user's files. It must never remove a value it has not just read
+  back from the keychain, and must report what it leaves behind.
 - Every behavior change gets a check in `tests/test.sh` and a line in `CHANGELOG.md`.
 
 Security problems go through [private advisories](SECURITY.md), not issues.

@@ -43,6 +43,19 @@ Copperkey is macOS only. Listing without reading values, and Touch ID per key, b
 
 ## Use
 
+Already have keys in `.env` files or MCP server configs? Move them all at once:
+
+```sh
+copperkey init ~/code                # shows what it will change, then asks once
+```
+
+`init` stores each key, reads it back to check it, and only then edits the files. In `.env` files the
+key's line becomes a comment, and the names go into a `.copperkey` file, so you start the project with
+`copperkey -- CMD`. MCP servers are changed to start through `copperkey run`. It covers project configs
+and those of Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI and Copilot CLI.
+Anything it cannot move safely stays as it is and is listed with the reason. There is no backup
+of the edited files, since that would be another plaintext copy.
+
 To replace an existing key, copy its new value and run `copperkey renew`. Type part of a name,
 service or note to filter the list. Use ↑ and ↓ to select a key, then press Enter. Check the name
 and masked hint before confirming. If the clipboard has no key-like value, enter the new value at
@@ -71,7 +84,8 @@ when stdin is redirected.
 | `copperkey get NAME` | Print a value, for `$(copperkey get NAME)`. |
 | `copperkey edit [NAME]` | Change the service or note. Omit the name to pick one. `--protect` makes every read ask for Touch ID. |
 | `copperkey mv OLD NEW` / `rm NAME` | Rename or delete. |
-| `copperkey scan [DIR]` | Find plaintext keys in `.env` files and the files that use each stored key. `--import` moves plaintext keys into the keychain. |
+| `copperkey scan [DIR]` | Find plaintext keys in `.env` files and the files that use each stored key. `--import` copies plaintext keys into the keychain and leaves the files alone. |
+| `copperkey init [DIR]` | Move plaintext keys out of `.env` files and MCP configs, after one confirmation. Without a terminal it only shows the plan, unless you add `--yes`. |
 
 Name keys like environment variables: `SERVICE_API_KEY`, or `PROJECT_SERVICE_API_KEY` when one service has a key per project.
 
@@ -100,6 +114,8 @@ To keep a key from the agent entirely, put it behind a credential-injecting prox
 
 ### Limits
 
+- `init` does not edit TOML (Codex), JSON with comments, keys in an MCP server's `args`, `headers` or URL, or shell scripts. It lists the ones it finds, including in `.envrc`, but does not look in files like `~/.zshrc`.
+- `init` cannot clean git history or backups. Replace keys that were ever committed or shared.
 - Values shorter than 8 characters are not masked: replacing them would garble ordinary output.
 - Masking replaces the exact value. A program that prints a key encoded (base64, URL-escaped) or cut into pieces gets past it.
 - `security -i` reads at most 4096 bytes per line, so a value can be about 4000 bytes. Longer values are refused, never truncated.
