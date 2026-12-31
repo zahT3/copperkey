@@ -52,7 +52,7 @@ from datetime import datetime, timezone
 
 # difflib, getpass and unicodedata are imported where they are used: every run pays for imports up here.
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PREFIX = "apikey/"
 NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 MANIFEST = ".copperkey"

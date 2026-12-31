@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 Added
 
 - `init` moves plaintext keys out of `.env` files and MCP server configs in one go: it shows the plan, asks
@@ -51,6 +53,7 @@ First public version.
 - `edit --protect`: Touch ID before every read, enforced by the keychain access list.
 - Values longer than `security -i` can carry are refused instead of truncated.
 
-[Unreleased]: https://github.com/zahT3/copperkey/compare/v0.2.0...main
+[Unreleased]: https://github.com/zahT3/copperkey/compare/v0.3.0...main
+[0.3.0]: https://github.com/zahT3/copperkey/releases/tag/v0.3.0
 [0.2.0]: https://github.com/zahT3/copperkey/releases/tag/v0.2.0
 [0.1.0]: https://github.com/zahT3/copperkey/releases/tag/v0.1.0
