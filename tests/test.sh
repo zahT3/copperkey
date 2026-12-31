@@ -331,8 +331,8 @@ exec /usr/bin/security -i
 EOF
 cat > "$T/garble/security" <<EOF
 #!/bin/sh
-/usr/bin/security "\$@" 2>"$T/garble/err"; code=\$?
-sed 's/^password: "mcp-/password: "XXX-/' "$T/garble/err" >&2
+/usr/bin/security "\$@" 2>"$T/garble/err.\$\$"; code=\$?
+sed 's/^password: "mcp-/password: "XXX-/' "$T/garble/err.\$\$" >&2
 exit \$code
 EOF
 chmod +x "$T/nowrite/security" "$T/garble/security"
