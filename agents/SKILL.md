@@ -29,6 +29,8 @@ taken back.)
 | `copperkey edit NAME --service/--note` | change details; the value is untouched | yes |
 | `copperkey mv OLD NEW` | rename | ask first |
 | `copperkey scan DIR --import` | move plaintext keys into the keychain | ask first |
+| `copperkey init [DIR]` | show which plaintext keys in `.env` files and MCP configs can be moved, and how. Changes nothing without `--yes` | yes |
+| `copperkey init [DIR] --yes` | move them: edits those files, including MCP configs in the home folder | ask first |
 | `copperkey edit NAME --protect/--unprotect` | require Touch ID for every read | ask first |
 | `copperkey add` (interactive), `copperkey rm` | | **no**, the user runs these |
 | `copperkey get NAME` | prints the value | only inside `$(...)` whose output is never shown |
@@ -49,8 +51,9 @@ taken back.)
    `{"command": "copperkey", "args": ["run", "TAVILY_API_KEY", "--", "npx", "-y", "tavily-mcp"]}`
 5. **The user pastes a key into the chat.** Don't repeat it or write it anywhere. Tell them it is now in
    the conversation history and should be revoked and reissued, then stored as in step 1.
-6. **Plaintext keys in files.** Show `copperkey scan`. Import only after the user agrees, and leave
-   removing values from their files to them.
+6. **Plaintext keys in files.** Show the plan from `copperkey init DIR`. Run it with `--yes` only after the
+   user agrees; never open or edit the values yourself. Afterwards start the project with
+   `copperkey -- CMD`, and pass on what it left in plaintext.
 7. **Rotation.** The user can run `copperkey renew` in their terminal to select an existing key.
    If they ask you to update it and confirm they copied the new value, use `copperkey renew NAME --paste`.
    `copperkey scan` lists what uses the key.

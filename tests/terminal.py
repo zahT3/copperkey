@@ -12,7 +12,7 @@ import termios
 import time
 from pathlib import Path
 
-ck, temp = sys.argv[1:]
+ck, temp = sys.argv[1:3]
 clip = Path(temp) / "clip"
 assert os.environ["COPPERKEY_KEYCHAIN"] == temp + "/test.keychain-db"
 assert all(shutil.which(cmd) == temp + "/bin/" + cmd for cmd in ("pbpaste", "pbcopy"))
@@ -63,6 +63,17 @@ def run(args, steps, ok=True, stdout=None):
 def stored(name):
     return subprocess.check_output([ck, "get", name]).strip()
 
+
+if sys.argv[3:] == ["init"]:
+    env = Path(temp, "ask", ".env")
+    env.parent.mkdir()
+    env.write_text("INIT_ASK_KEY=private-synthetic-0777\n")
+    run(["init", str(env.parent)], [(b"Go ahead? [y/N]", b"\r")], ok=False)
+    assert "private-synthetic" in env.read_text() and not Path(temp, "ask", ".copperkey").exists()
+    run(["init", str(env.parent)], [(b"Go ahead? [y/N]", b"y\r")])
+    assert "private-synthetic" not in env.read_text() and stored("INIT_ASK_KEY") == b"private-synthetic-0777"
+    print("ok (terminal: init asks once, Enter changes nothing)")
+    sys.exit()
 
 down = b"\x1bOB"
 alpha, beta = "PICK_ALPHA_KEY", "PICK_BETA_KEY"

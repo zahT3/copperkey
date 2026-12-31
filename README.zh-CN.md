@@ -40,6 +40,14 @@ Copperkey 只支持 macOS。不读值就能列出 key、给单个 key 加 Touch 
 
 ## 用法
 
+**已有的 key 散落在 `.env` 文件或 MCP 配置里**时，一次全部搬走：
+
+```sh
+copperkey init ~/code        # 先列出会改什么，只问一次
+```
+
+`init` 先存好每个 key，再读回来核对，全部一致才修改文件。`.env` 里 key 所在的行会变成一条注释，名字写进 `.copperkey` 文件，之后用 `copperkey -- CMD` 启动项目。MCP 服务会改为通过 `copperkey run` 启动，范围包括项目内的配置，以及 Claude Code、Claude Desktop、Cursor、Windsurf、VS Code、Gemini CLI 和 Copilot CLI 的配置。不能安全搬走的内容保持原样，并列出原因。它不会备份改过的文件，因为备份就是又一份明文。
+
 **更新已有密钥**时，先复制新值，再在终端运行 `copperkey renew`。输入名字、服务商或备注来筛选，用 ↑ ↓ 选择，按回车。核对名称和新值的打码提示，再按回车确认。没有合适的剪贴板内容时，按提示输入新值，屏幕不会显示输入内容。
 
 ```sh
@@ -61,7 +69,8 @@ copperkey renew ANTHROPIC_API_KEY    # 已知完整名称时直接更新
 | `copperkey get NAME` | 打印值，用于 `$(copperkey get NAME)`。 |
 | `copperkey edit [NAME]` | 修改服务商或备注。省略名称时从列表选择。`--protect` 让每次读取都要 Touch ID。 |
 | `copperkey mv OLD NEW` / `rm NAME` | 重命名或删除。 |
-| `copperkey scan [DIR]` | 找出 `.env` 文件里的明文 key，以及用到每个已存 key 的文件。`--import` 把明文 key 存进钥匙串。 |
+| `copperkey scan [DIR]` | 找出 `.env` 文件里的明文 key，以及用到每个已存 key 的文件。`--import` 把明文 key 复制进钥匙串，不改动文件。 |
+| `copperkey init [DIR]` | 把明文 key 从 `.env` 文件和 MCP 配置里搬走，只确认一次。不在终端里运行时只显示计划，加 `--yes` 才执行。 |
 
 key 的名字按环境变量的写法起：`SERVICE_API_KEY`；同一个服务每个项目各有一个 key 时，写成 `PROJECT_SERVICE_API_KEY`。
 
@@ -90,6 +99,8 @@ Copperkey 的用处是让 key 远离容易泄漏的地方：`.env` 文件、shel
 
 ### 限制
 
+- `init` 不修改 TOML（Codex）、带注释的 JSON、写在 MCP 服务的 `args`、`headers` 或网址里的 key，也不修改 `~/.zshrc` 这类 shell 文件。除了它不读取的 shell 文件，发现的都会列出来。
+- `init` 清理不了 git 历史和备份。曾经提交或分享过的 key 请换新。
 - 少于 8 个字符的值不打码，否则会误伤普通输出。
 - 打码只替换原样出现的值。程序把 key 编码（base64、URL 转义）或拆开后再打印，打码就不起作用。
 - `security -i` 每行最多读 4096 字节，所以一个值最长约 4000 字节。更长的值会被拒绝，不会被截断。

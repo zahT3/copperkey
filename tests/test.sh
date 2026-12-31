@@ -264,4 +264,146 @@ echo "$out" | grep -q 'ark-123\|different' && fail "scan printed a value"; ok
 [ "$("$CK" get OPENROUTER_API_KEY 2>/dev/null || true)" = different ] && fail "import overwrote a stored key"; ok
 grep -q 'ark-123' "$T/repo/.env" || fail "import must not edit .env"; ok
 
+# init: keys leave .env files and MCP configs, and everything keeps working from the keychain
+H="$T/home"; C="$T/code"
+init() { HOME="$H" "$CK" init "$@"; }
+mkdir -p "$H/.codex" "$C/acme/.vscode" "$C/shop" "$C/odd"
+cat > "$C/acme/.env" <<'EOF'
+# settings
+PORT=3000
+export INIT_ONE_KEY="one-1234567890"  # main key
+INIT_SAME_KEY='same-1234567890'
+INIT_BOTH_KEY=acme-both-12345
+lower_api_key=lower-1234567890
+INIT_ODD_KEY=has#hash-12345
+INIT_USED_TOKEN=used-1234567890
+URL=https://x/?t=${INIT_USED_TOKEN}
+HEX_TOKEN=not-the-stored-one
+INIT_MULTI_KEY="-----BEGIN
+INIT_INNER_KEY=not-a-variable
+-----END"
+EOF
+chmod 640 "$C/acme/.env"
+printf 'INIT_BOTH_KEY=prod-both-12345\nINIT_PROD_KEY=prod-only-12345\n' > "$C/acme/.env.production"
+printf 'INIT_BOTH_KEY=shop-both-12345\r\nINIT_SAME_KEY=same-1234567890\r\nLAST=1' > "$C/shop/.env"
+printf '# ours\nOTHER_KEY' > "$C/shop/.copperkey"
+printf 'INIT_TWO_KEY=first-1234567890\n' > "$C/odd/.env"
+printf 'INIT_TWO_KEY=second-1234567890\n' > "$C/odd/.env.local"
+printf 'INIT_ONE_KEY=your-key-here\n' > "$C/acme/.env.example"
+cat > "$C/acme/.mcp.json" <<'EOF'
+{
+  "mcpServers": {
+    "search": {
+      "command": "npx",
+      "args": ["-y", "search-mcp"],
+      "env": {"INIT_MCP_KEY": "mcp-1234567890", "MODE": "schnell für dich", "INIT_REF_KEY": "${INIT_REF_KEY}"}
+    },
+    "remote": {"url": "https://x.test/mcp", "headers": {"Authorization": "Bearer remote-1234567890"}}
+  }
+}
+EOF
+printf '{"servers": {\n// comment\n"a": {"command": "x", "env": {"INIT_JSONC_KEY": "jsonc-1234567890"}}}}\n' > "$C/acme/.vscode/mcp.json"
+printf '{"n": 1, "projects": {"/p": {"mcpServers": {"home": {"command": "sh", "args": ["-c", "echo $INIT_HOME_KEY"], "env": {"INIT_HOME_KEY": "home-1234567890"}}}}}}' > "$H/.claude.json"
+printf '[mcp_servers.a]\nenv = { INIT_TOML_KEY = "toml-1234567890" }\nenv_key = "OPENAI_API_KEY"\n' > "$H/.codex/config.toml"
+values='one-123\|same-123\|both-12345\|lower-123\|hash-12345\|used-123\|prod-only\|first-123\|second-123\|mcp-123\|remote-123\|jsonc-123\|home-123\|toml-123\|not-the-stored'
+
+# without --yes a script only gets the plan
+cp -R "$C" "$T/code.before"; cp -R "$H" "$T/home.before"
+out=$(init "$C")
+diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init preview changed a file"; ok
+"$CK" ls | grep -q INIT_ && fail "init preview stored a key"; ok
+echo "$out" | grep -q "$values" && fail "init printed a value: $out"; ok
+for left in 'lower_api_key (.*upper-case' 'INIT_ODD_KEY (' 'INIT_USED_TOKEN (another line' 'INIT_MULTI_KEY (.*lines' \
+  'odd/.env: INIT_TWO_KEY (' 'odd/.env.local: INIT_TWO_KEY (' 'remote: header Authorization' 'mcp.json: the whole file' \
+  'INIT_TOML_KEY (.*TOML'; do
+  echo "$out" | grep -q "$left" || fail "init does not report $left: $out"; ok
+done
+echo "$out" | grep -q 'INIT_INNER_KEY\|INIT_REF_KEY\|: env_key' && fail "init reported something that is not a key: $out"; ok
+
+# when the keychain refuses a write or returns something else, no file changes
+mkdir "$T/nowrite" "$T/garble"
+cat > "$T/nowrite/security" <<EOF
+#!/bin/sh
+[ "\$1" = -i ] || exec /usr/bin/security "\$@"
+[ -e "$T/nowrite/some" ] && exit 1
+touch "$T/nowrite/some"
+exec /usr/bin/security -i
+EOF
+cat > "$T/garble/security" <<EOF
+#!/bin/sh
+/usr/bin/security "\$@" 2>"$T/garble/err"; code=\$?
+sed 's/^password: "mcp-/password: "XXX-/' "$T/garble/err" >&2
+exit \$code
+EOF
+chmod +x "$T/nowrite/security" "$T/garble/security"
+(PATH="$T/nowrite:$PATH" init "$C" --yes >/dev/null 2>&1) && fail "init after a failed save"; ok
+diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init changed a file after a failed save"; ok
+err=$(PATH="$T/garble:$PATH" init "$C" --yes 2>&1 >/dev/null) && fail "init trusted a wrong value"; ok
+echo "$err" | grep -q 'No file was changed' || fail "wrong value message: $err"; ok
+diff -r "$C" "$T/code.before" && diff -r "$H" "$T/home.before" || fail "init changed a file it could not verify"; ok
+
+# the real run picks up the keys the failed ones stored
+out=$(init "$C" --yes)
+echo "$out" | grep -q "$values" && fail "init printed a value: $out"; ok
+grep -r "one-1234567890\|same-1234567890\|both-12345\|prod-only\|mcp-1234567890\|home-1234567890\|not-the-stored" "$C" "$H" \
+  && fail "init left plaintext it had moved"; ok
+[ "$(sed -n 2p "$C/acme/.env")" = PORT=3000 ] || fail "init changed another line"; ok
+[ "$(sed -n 3p "$C/acme/.env")" = '# INIT_ONE_KEY is in the keychain. Run: copperkey -- CMD' ] || fail "comment: $(cat "$C/acme/.env")"; ok
+[ "$(wc -l < "$C/acme/.env")" -eq "$(wc -l < "$T/code.before/acme/.env")" ] || fail "init changed the line count"; ok
+python3 -c 'import os,sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$C/acme/.env" || fail "init changed permissions"; ok
+python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); assert d.count(b"\r\n")==2 and d.endswith(b"\nLAST=1"), d' "$C/shop/.env" \
+  || fail "init changed line endings"; ok
+grep -q 'lower-1234567890' "$C/acme/.env" && grep -q 'has#hash' "$C/acme/.env" && grep -q '^INIT_USED_TOKEN=used' "$C/acme/.env" \
+  || fail "init touched a line it reported"; ok
+cmp "$C/acme/.vscode/mcp.json" "$T/code.before/acme/.vscode/mcp.json" && diff -r "$C/odd" "$T/code.before/odd" || fail "init touched a reported file"; ok
+[ "$("$CK" get HEX_TOKEN)" = half-saved-1234567 ] && [ "$("$CK" get ACME_HEX_TOKEN)" = not-the-stored-one ] || fail "init overwrote a stored key"; ok
+
+# each project gets its own value; a production key never reaches .copperkey
+show='echo "$INIT_ONE_KEY $INIT_SAME_KEY $INIT_BOTH_KEY $INIT_PROD_KEY" | tr a-z A-Z'
+[ "$(cd "$C/acme" && "$CK" -- sh -c "$show")" = 'ONE-1234567890 SAME-1234567890 ACME-BOTH-12345 ' ] || fail "acme keys"; ok
+grep -q '^OTHER_KEY$' "$C/shop/.copperkey" || fail "init broke an existing .copperkey"; ok
+[ "$("$CK" get SHOP_INIT_BOTH_KEY)" = shop-both-12345 ] || fail "same variable, another project"; ok
+[ "$("$CK" get ACME_PRODUCTION_INIT_BOTH_KEY)" = prod-both-12345 ] || fail "production key name"; ok
+grep -q 'copperkey INIT_BOTH_KEY=ACME_PRODUCTION_INIT_BOTH_KEY -- CMD' "$C/acme/.env.production" || fail "production comment"; ok
+grep -q PRODUCTION "$C/acme/.copperkey" && fail "production key in .copperkey"; ok
+
+# MCP servers start through copperkey, and the rest of the config is as it was
+python3 - "$C/acme/.mcp.json" "$T/code.before/acme/.mcp.json" <<'EOF' || fail "project MCP config"
+import json, sys
+new, old = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:])
+s = old["mcpServers"]["search"]
+del s["env"]["INIT_MCP_KEY"]
+s["args"] = ["run", "INIT_MCP_KEY", "--", "npx", *s["args"]]
+s["command"] = "copperkey"
+assert new == old, new
+assert "für" in open(sys.argv[1], encoding="utf-8").read()
+EOF
+ok
+out=$(python3 - "$H/.claude.json" <<'EOF'
+import json, subprocess, sys
+s = json.load(open(sys.argv[1]))["projects"]["/p"]["mcpServers"]["home"]
+assert s["command"].startswith("/") and "env" not in s, s
+print(subprocess.run([s["command"], *s["args"]], capture_output=True, text=True).stdout.strip())
+EOF
+)
+[ "$out" = '[copperkey:INIT_HOME_KEY]' ] || fail "home MCP server does not run: $out"; ok
+
+# a second run finds nothing more to do
+cp -R "$C" "$T/code.after"
+init "$C" --yes | grep -q 'No plaintext keys to move' || fail "init twice"; ok
+diff -r "$C" "$T/code.after" || fail "a second init changed files"; ok
+
+# a protected key is never read without a person there; .copperkey names win; symlinks survive
+mkdir -p "$C/late/sub"
+printf 'INIT_ONE_KEY=late-1234567890\nPRECIOUS_KEY=precious-1234567890\n' > "$C/late/shared.txt"
+ln -s ../late/shared.txt "$C/late/.env"
+echo 'INIT_ONE_KEY=LATE_ONE_KEY' > "$C/late/.copperkey"
+out=$(init "$C/late" --yes)
+echo "$out" | grep -q 'PRECIOUS_KEY (.*Touch ID' || fail "protected key: $out"; ok
+[ "$("$CK" get LATE_ONE_KEY)" = late-1234567890 ] || fail "name from .copperkey"; ok
+[ -L "$C/late/.env" ] || fail "init replaced a symlink"; ok
+grep -q 'late-1234567890' "$C/late/shared.txt" && fail "init did not follow the symlink"; ok
+[ "$(cat "$C/late/.copperkey")" = 'INIT_ONE_KEY=LATE_ONE_KEY' ] || fail "init repeated a .copperkey line"; ok
+HOME="$H" python3 "$ROOT/tests/terminal.py" "$CK" "$T" init || fail "init in a terminal"; ok
+
 echo "ok ($pass checks)"
